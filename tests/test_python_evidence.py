@@ -30,6 +30,15 @@ class PythonEvidenceTests(unittest.TestCase):
             "try_body.py": ("try:\n    " + binding + "    load('dep')\nexcept Exception:\n    load('dep')\n"
                             "else:\n    load('dep')\nload('dep')\n"),
             "with_body.py": ("with manager():\n    " + binding + "    load('dep')\nload('dep')\n"),
+            "loop.py": ("for item in items:\n    " + binding + "    load('dep')\n"
+                        "else:\n    load('dep')\nload('dep')\n"),
+            "carried.py": (binding + "for item in items:\n    load('dep')\n    if item:\n        load = print\n"
+                           "load('dep')\n"),
+            "while.py": ("while active:\n    " + binding + "    load('dep')\nload('dep')\n"),
+            "case.py": ("match value:\n    case 0:\n        " + binding + "        load('dep')\n"
+                        "    case _:\n        load('dep')\nload('dep')\n"),
+            "guard_capture.py": (binding + "match value:\n    case load if False:\n        pass\n"
+                                 "    case _:\n        load('dep')\nload('dep')\n"),
             "deferred.py": binding + "def later(): return load('dep')\n" + replace + "later()\n",
             "generator.py": binding + "later = (load('dep') for _ in [1])\n" + replace + "list(later)\n",
             "restored.py": binding + "from hooks import *\nload('dep')\n" + binding + "load('dep')\n",
@@ -44,7 +53,8 @@ class PythonEvidenceTests(unittest.TestCase):
         expected = {("ordered.py", 2), ("same_line.py", 2), ("rhs.py", 2), ("function.py", 3),
                     ("restored.py", 5), ("patched.py", 6), ("patched.py", 8), ("patched.py", 9),
                     ("transparent.py", 4), ("guarded.py", 3), ("nested.py", 4), ("branches.py", 5),
-                    ("try_body.py", 3), ("try_body.py", 7), ("with_body.py", 3)}
+                    ("try_body.py", 3), ("try_body.py", 7), ("with_body.py", 3),
+                    ("loop.py", 3), ("while.py", 3), ("case.py", 4)}
         for storage in ("jsonl", "sqlite"):
             with self.subTest(storage=storage), make_workspace() as tmp:
                 root = Path(tmp)
