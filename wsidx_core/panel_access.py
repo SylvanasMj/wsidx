@@ -94,7 +94,7 @@ class PanelTree:
             pending.extend(child for _, child in reversed(list(self.children(panel))))
 
 
-def panel_snapshot(root, boundaries, generation=None, *, mount_path=None):
+def panel_snapshot(root, boundaries, generation=None, *, mount_path=None, require_relations=True):
     if generation is None:
         index = current_index_dir(root)
         if not has_manifest(index):
@@ -105,7 +105,7 @@ def panel_snapshot(root, boundaries, generation=None, *, mount_path=None):
     else:
         index, meta = read_generation(root, generation)
     state = "ready" if indexed_boundaries(meta) == boundaries else "scope-outdated"
-    if state == "ready" and generation is None:
+    if state == "ready" and generation is None and require_relations:
         profile = meta.get("analysis_profile") or {}
         python = profile.get("modules", {}).get("python-imports", {})
         if python.get("state") == "available":
@@ -126,14 +126,15 @@ def panel_snapshot(root, boundaries, generation=None, *, mount_path=None):
     return index, meta, state
 
 
-def ready_panel(tree, panel, generation=None):
+def ready_panel(tree, panel, generation=None, *, require_relations=True):
     boundaries = sorted(mount for mount, _ in tree.children(panel))
     status = {"panel": panel.id, "path": panel.path, "panel_boundaries": boundaries}
     if panel.id in tree.errors:
         status["state"], status["message"] = tree.errors[panel.id]
         return status, None
     try:
-        index, meta, state = panel_snapshot(tree.directory(panel), boundaries, generation, mount_path=panel.path)
+        index, meta, state = panel_snapshot(tree.directory(panel), boundaries, generation,
+                                            mount_path=panel.path, require_relations=require_relations)
         integrity = baseline_integrity(meta)
     except FileNotFoundError as exc:
         state = "generation-unavailable" if generation is not None else "unreadable-index"

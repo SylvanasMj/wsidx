@@ -126,6 +126,11 @@ class ImportContextTests(unittest.TestCase):
                 with index_read_scope():
                     old = generation_id_at(active_index(package))
                 self.call(root, "panel", "register", "library", "src/beacon")
+                lookup, = self.call(root, "panel", "ask", "search", "caller.py",
+                                    "--to", "library", "--exact", "--brief")
+                self.assertEqual(["caller.py"], lookup["routes"][0]["paths"])
+                overview, = self.call(root, "panel", "ask", "context", "--to", "library")
+                self.assertEqual(2, overview["routes"][0]["files_indexed"])
                 code, rows, _ = run_cli(root, "panel", "ask", "refs", "library:caller.py", "--brief")
                 self.assertEqual((2, "scope-outdated"), (code, rows[0]["routes"][0]["state"]))
                 with index_read_scope():

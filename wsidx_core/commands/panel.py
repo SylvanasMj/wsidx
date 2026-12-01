@@ -291,7 +291,7 @@ def _ask(tree, args, parser, dispatch):
     profiles = {}
     issues = False
     for panel, query in routes:
-        status, active = ready_panel(tree, panel)
+        status, active = ready_panel(tree, panel, require_relations=args.command in PATH_COMMANDS)
         snapshots.append(status)
         if active is None:
             continue
@@ -335,7 +335,8 @@ def _ask(tree, args, parser, dispatch):
             route.update({k: v for k, v in summaries.get(route["panel"], {}).items() if k not in ("format", "rec")})
         emit({"rec": "meta", "format": "brief", "partial": partial,
               "routes": [{k: v for k, v in route.items() if k not in ("panel_boundaries", "exit_code")}
-                         for route in snapshots], "expand_view": "audit",
+                         for route in snapshots],
+              **({"expand_view": "audit"} if any(route.get("generation_id") for route in snapshots) else {}),
               **({"route_errors": tree.errors} if tree.errors else {})})
         if failures.intersection(("query-error", "unreadable-index", "unreadable-registry")):
             return 4

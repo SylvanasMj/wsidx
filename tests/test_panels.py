@@ -203,8 +203,8 @@ class PanelTests(unittest.TestCase):
         consumer = self.login / "consumer.py"
         original_times = consumer.stat()
 
-        def publish_after_selection(tree, selected):
-            result = existing_ready(tree, selected)
+        def publish_after_selection(tree, selected, **options):
+            result = existing_ready(tree, selected, **options)
             if selected.id == "后端/登录":
                 consumer.write_text("from login_config import SETTING\n", encoding="utf-8")
                 os.utime(consumer, ns=(original_times.st_atime_ns, original_times.st_mtime_ns))
@@ -437,6 +437,9 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(rows[0]["record"]["path"], "login_config.py")
             self.assertIsNone(meta["routes"][0]["generation_id"])
             self.assertEqual(meta["expand_views"], [])
+            overview, _ = self.call("ask", "context", "--brief", root=flat)
+            self.assertEqual("ready", overview["routes"][0]["state"])
+            self.assertNotIn("expand_view", overview)
 
     def test_regular_cli_without_panel_command_module(self):
         with make_workspace() as workspace:
