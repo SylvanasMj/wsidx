@@ -71,7 +71,7 @@ python -m unittest discover -s tests -v
 ## 项目贡献
 
 - **SylvanasMj** 发起并维护 wsidx，提出总面板与子面板的设计，决定功能取舍和发布标准。
-- **Codex**（OpenAI 的 AI 编程助手）参与架构设计、代码实现、性能调优和回归验证。
+- **SylvanasMj 的 Codex 伙伴** 编写了 wsidx 的程序代码和自动化测试，也负责调试、性能优化和发布前的回归验证。
 
 ## 许可证
 
