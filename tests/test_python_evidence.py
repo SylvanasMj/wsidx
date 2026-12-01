@@ -70,6 +70,36 @@ class PythonEvidenceTests(unittest.TestCase):
                           for occ in (row, *row.get("additional_occurrences", ()))]
                 self.assertCountEqual(expected, actual)
 
+    def test_mock_patch_targets_scopes_and_decorators(self):
+        imports = "import importlib as lib\nfrom unittest.mock import patch as replace\n"
+        call = "lib.import_module('dep')"
+        samples = {
+            "string-context": (imports + "from importlib import import_module as saved\n"
+                               "with replace(target='importlib.import_module'):\n"
+                               "    saved('dep')\n    " + call + "\n"
+                               "    from importlib import import_module as stub\n    stub('dep')\n" + call, [5, 9]),
+            "unrelated-target": (imports + "with replace('importlib.reload'):\n    " + call, [4]),
+            "transparent-alias": (imports + "from contextlib import nullcontext as replace\n"
+                                  "with replace('importlib.import_module'):\n    " + call, [5]),
+            "string-decorator": (imports + "@replace('importlib.import_module')\n"
+                                 "def test_quote(stub, real=" + call + "):\n    " + call + "\n" + call, [4, 6]),
+            "mock-module": ("import importlib as lib\nfrom unittest import mock as m\n"
+                            "@m.patch.object(target=lib, attribute='import_module')\n"
+                            "async def test_quote(stub):\n    " + call, []),
+            "qualified": ("import importlib as lib\nimport unittest.mock\n"
+                          "@unittest.mock.patch('importlib.import_module')\ndef test_quote(stub):\n    " + call, []),
+            "decorated-generator": (imports + "@replace('importlib.import_module')\n"
+                                    "def generate(stub):\n    yield " + call, [5]),
+            "generator-with-patch": (imports + "def generate():\n"
+                                     "    with replace('importlib.import_module'):\n        yield " + call, []),
+        }
+        for label, (text, expected) in samples.items():
+            with self.subTest(label=label):
+                rows, error = python_imports.read_imports(text, "use.py", {"dep.py"}, lambda _: False)
+                self.assertIsNone(error)
+                self.assertEqual(expected, sorted(line for line, items in rows.items()
+                                                  if any(item[0] == "python-dynamic-import" for item in items)))
+
     def test_rebindings_do_not_claim_a_dynamic_import(self):
         binding = "from importlib import import_module as load\n"
         samples = {

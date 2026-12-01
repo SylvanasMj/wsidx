@@ -73,6 +73,8 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 
 查 Python 动态导入时，工具会核对调用处的名字绑定。先用 `load("fee_rules")` 导入、后把 `load` 改成预览函数，两处调用可区分。分支、延迟执行或运行时替换都可能使绑定无法静态确认，遇到零引用仍应核对源码。
 
+对 `unittest.mock` 的 `with` 块和函数装饰器，分析器识别 `patch("importlib.import_module", ...)` 和 `patch.object(importlib, "import_module", ...)`。在调用处取得替身时，不会把这次调用记作目标模块的已验证导入。测试是否检验了某项生产行为，还需核对断言及实际运行结果。
+
 Python 项目常把源码放在 `src/` 下。可将 `src/` 整层登记为子面板，也可直接登记 `src/flask/` 这样的包目录。测试若在独立面板，登记它对库面板的依赖后，从库文件按代际展开 `cross` 可查看测试中的候选导入及来源行。
 
 没有外层 `__init__.py` 的命名空间包使用已登记的目录层级判断常规项目根或 `src/` 下的包名。仅把一个孤立目录交给索引时，运行环境的包名前缀可能无法推知。自定义 `PYTHONPATH`、多个发行包共享同一命名空间时，仍要核对实际启动环境。面板报告 `scope-outdated` 时，先按提示维护所属面板，再用新代际查关系。
@@ -137,7 +139,7 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 
 - `workspace_overview()` 列出面板。给出 `panel` 默认看简明入口、测试和配置，`.` 表示根面板。传 `format="full"` 可看目录、完整区段和诊断。
 - `find_file(path)` 精确查文件。裸文件名查已登记的整棵树，可用 `panel` 限定面板。相对路径按目录归属路由。查工作区根目录的文件时，`./settings.json`、Windows 的 `.\settings.json` 和 `.:settings.json` 指向同一目标。这些写法也适用于 `find_references` 和 `workspace_workflow`。`format="brief"` 返回简报。
-- `find_references(target)` 返回简明入边，优先用 `面板ID:相对路径` 指定目标。`format="brief"` 为每条引用给出展开编号。
+- `find_references(target)` 返回简明入边，优先用 `面板ID:相对路径` 指定目标。`format="brief"` 为每条引用给出展开编号。如果简报提示当前面板未定位到目标，可用 `find_file` 查所属面板，再传入限定路径。已有代际的索引找到文件但没有入边时，简报会保留 `target` 并返回空的 `references`。
 - `expand_evidence(target, generation, view)` 用首屏的 `routes[].generation_id` 展开。`refs` 看原文，可传 `item` 和 `occurrence` 精确到一处。`cross` 看跨面板候选，`audit` 看索引覆盖和时效。`audit` 的目标用面板 ID。
 - `workspace_workflow(query, search, include, limit)` 为定位任务选择读法，并按请求补查引用或两层影响。路径模式也可用 `path`。使用 `enabled_tools` 的客户端需要把 `workspace_workflow` 加入允许列表。
 - `query_cache_status()` 查看本 MCP 进程的档位、缓存估算字节数、命中和代际失效次数。使用工具允许列表的客户端可单独允许它。

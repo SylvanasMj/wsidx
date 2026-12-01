@@ -77,6 +77,8 @@ def brief_reply(command, routes, replies, cross_state):
             expandable = bool(route.get("resolved") and route.get("generation_id"))
             if expandable:
                 result["target"] = f"{panel}:{route['resolved']}"
+            elif route.get("edge_load_mode") == "unresolved":
+                result["message"] = "当前面板索引未定位到目标，请先查找文件以确认所属面板和路径。"
             result["references"] = [
                 {"path": row["path"], "line": row["line"], "form": row["form"],
                  **({"item": index} if expandable else {}), **reference_state(row)}

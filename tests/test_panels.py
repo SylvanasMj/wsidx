@@ -351,6 +351,38 @@ class PanelTests(unittest.TestCase):
             _, rows = self.cli("search", "login_config.py", "--exact", "--scope", "nested", root=self.login)
             self.assertEqual([row["path"] for row in rows], ["nested/LOGIN_CONFIG.py"])
 
+    def test_brief_refs_report_only_a_confirmed_target_miss(self):
+        self.call("register", "child", "services")
+        self.write("services/guide-link.md", "# Guide\n\n[Guide](guide.md)\n")
+        self.write("a/choice.md", "# A")
+        self.write("b/choice.md", "# B")
+        missing = "当前面板索引未定位到目标"
+        unready, _ = self.call("ask", "refs", "child:guide.md", "--brief", code=2)
+        self.assertTrue(unready["partial"])
+        self.assertNotIn(missing, unready["routes"][0].get("message", ""))
+
+        def route(target):
+            header, _ = self.call("ask", "refs", target, "--brief")
+            self.assertFalse(header["partial"])
+            return header["routes"][0]
+
+        for storage in ("jsonl", "sqlite"):
+            with self.subTest(storage=storage):
+                for directory in (self.root, self.backend):
+                    self.cli("project", "enable", "--storage", storage, root=directory)
+                absent = route("guide.md")
+                self.assertNotIn("target", absent)
+                self.assertEqual([], absent["references"])
+                self.assertIn(missing, absent.get("message", ""))
+                empty = route(".:root.md")
+                self.assertEqual((".:root.md", []), (empty["target"], empty["references"]))
+                ambiguous = route("choice.md")
+                self.assertEqual(["a/choice.md", "b/choice.md"], ambiguous["candidates"])
+                located = route("child:guide.md")
+                self.assertIn(("guide-link.md", 3), [(r["path"], r["line"]) for r in located["references"]])
+                for resolved_or_ambiguous in (empty, ambiguous, located):
+                    self.assertNotIn(missing, resolved_or_ambiguous.get("message", ""))
+
     def test_compact_defers_cross_panel_work_and_expands_evidence(self):
         self.maintain_tree()
         target = "后端/登录:login_config.py"
@@ -426,17 +458,21 @@ class PanelTests(unittest.TestCase):
         self.assertFalse(rows)
 
     def test_compact_flat_index_reports_missing_expansion_handle(self):
-        self.maintain_tree()
+        self.call("maintain", root=self.login)
         with make_workspace() as folder:
             flat = Path(folder)
             shutil.copy2(self.login / "login_config.py", flat / "login_config.py")
             (flat / ".wsidx").mkdir()
-            for name in ("manifest.jsonl", "meta.json"):
+            for name in ("manifest.jsonl", "meta.json", "edges.jsonl"):
                 shutil.copy2(current_index_dir(self.login) / name, flat / ".wsidx" / name)
             meta, rows = self.call("ask", "search", "login_config.py", "--exact", "--compact", root=flat)
             self.assertEqual(rows[0]["record"]["path"], "login_config.py")
             self.assertIsNone(meta["routes"][0]["generation_id"])
             self.assertEqual(meta["expand_views"], [])
+            brief, _ = self.call("ask", "refs", "login_config.py", "--brief", root=flat)
+            self.assertNotIn("target", brief["routes"][0])
+            self.assertNotIn("未定位到目标", brief["routes"][0].get("message", ""))
+            self.assertTrue(brief["routes"][0]["references"])
             overview, _ = self.call("ask", "context", "--brief", root=flat)
             self.assertEqual("ready", overview["routes"][0]["state"])
             self.assertNotIn("expand_view", overview)

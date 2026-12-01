@@ -11,7 +11,7 @@ from importlib.util import resolve_name
 from wsidx_core.python_syntax import parse_source
 
 
-REVISION = 8
+REVISION = 9
 FROM_MODULE = re.compile(r"from[ \t]+([.\w]+)")
 IMPORT_NAME = re.compile(r"[\w.]+")
 
@@ -241,7 +241,7 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False,
     if "import_module" in text and not absolute_paths("importlib"):
         from wsidx_core.python_dynamic_imports import literal_import_calls
 
-        recognize_mock = "object" in text and not (absolute_paths("unittest") or absolute_paths("unittest.mock"))
+        recognize_mock = "unittest" in text and not (absolute_paths("unittest") or absolute_paths("unittest.mock"))
         for literal, target in literal_import_calls(tree, recognize_mock=recognize_mock):
             paths = absolute_paths(target)
             if paths or panel_anchors:

@@ -21,17 +21,28 @@ def _import_kind(node, alias):
 
 
 def _mock_context(expr):
-    """Recognize the shape, then require both bindings when evaluating a call."""
-    match expr:
-        case ast.Call(func=ast.Attribute(value=patch, attr="object"),
-                      args=[ast.Name(id=target), ast.Constant(value="import_module"), *_]):
-            match patch:
-                case ast.Name(id=base):
-                    return base, "unittest.mock.patch", target
-                case ast.Attribute(value=ast.Name(id=base), attr="patch"):
-                    return base, "unittest.mock", target
-                case ast.Attribute(value=ast.Attribute(value=ast.Name(id=base), attr="mock"), attr="patch"):
-                    return base, "unittest", target
+    """Return the patch factory binding and, for patch.object, the module variable to check."""
+    if not isinstance(expr, ast.Call):
+        return None
+    factory = expr.func
+    target_name = None
+    if isinstance(factory, ast.Attribute) and factory.attr == "object":
+        target = _argument(expr, "target", 0)
+        attribute = _literal_argument(expr, "attribute", 1)
+        if not isinstance(target, ast.Name) or not attribute or attribute.value != "import_module":
+            return None
+        target_name, factory = target.id, factory.value
+    else:
+        target = _literal_argument(expr, "target", 0)
+        if not target or target.value != "importlib.import_module":
+            return None
+    match factory:
+        case ast.Name(id=base):
+            return base, "unittest.mock.patch", target_name
+        case ast.Attribute(value=ast.Name(id=base), attr="patch"):
+            return base, "unittest.mock", target_name
+        case ast.Attribute(value=ast.Attribute(value=ast.Name(id=base), attr="mock"), attr="patch"):
+            return base, "unittest", target_name
     return None
 
 
@@ -60,6 +71,7 @@ def literal_import_calls(tree, *, recognize_mock):
     calls = defaultdict(list)
     patches = defaultdict(list)
     generators = set()
+    generator_functions = set()
     guarded = set()
     escaping = []
     externally_written = defaultdict(set)
@@ -75,6 +87,11 @@ def literal_import_calls(tree, *, recognize_mock):
                 or (isinstance(statement, ast.AnnAssign) and node is statement.target)):
             early_writes[statement].add(name)
 
+    def record_patches(owner, expressions):
+        contexts = {context for expr in expressions if (context := _mock_context(expr))}
+        if contexts:
+            patches[statement].append((owner, contexts))
+
     while stack:
         node, scope, statement = stack.pop()
         if node is statement:
@@ -88,6 +105,8 @@ def literal_import_calls(tree, *, recognize_mock):
             stack.extend((child, node, child) for child in body)
             # Decorators, defaults and base classes run in the surrounding scope.
             stack.extend((child, scope, statement) for child in getattr(node, "decorator_list", ()))
+            if recognize_mock and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.decorator_list:
+                record_patches(node, node.decorator_list)
             if isinstance(node, ast.ClassDef):
                 stack.extend((child, scope, statement) for child in (*node.bases, *node.keywords))
             else:
@@ -114,10 +133,10 @@ def literal_import_calls(tree, *, recognize_mock):
                 calls[statement].append((node, func.value.id, "importlib"))
         elif isinstance(node, ast.GeneratorExp):
             generators.add(statement)  # Its body may run after later statements.
+        elif isinstance(node, (ast.Yield, ast.YieldFrom)):
+            generator_functions.add(scope)
         elif recognize_mock and isinstance(node, (ast.With, ast.AsyncWith)):
-            contexts = {c for item in node.items if (c := _mock_context(item.context_expr))}
-            if contexts:
-                patches[statement].append((contexts, node.body))
+            record_patches(node, (item.context_expr for item in node.items))
         elif not isinstance(node, ast.Attribute) or node.attr == "import_module":
             if (name := binding_name(node)) is not None:
                 bind(name)
@@ -177,10 +196,13 @@ def literal_import_calls(tree, *, recognize_mock):
                 repeated = block_writes(statement.body) if isinstance(statement, _LOOP_NODES) else ()
                 if isinstance(statement, ast.While):
                     invalidate(live, repeated)  # The condition itself can run again.
-                for contexts, statements in patches.get(statement, ()):
-                    if any(kind_for(live, base) == kind and kind_for(live, target) == "importlib"
+                for owner, contexts in patches.get(statement, ()):
+                    # A decorated generator returns its iterator before its body runs.
+                    if owner in generator_functions:
+                        continue
+                    if any(kind_for(live, base) == kind and (target is None or kind_for(live, target) == "importlib")
                            for base, kind, target in contexts):
-                        patched.update(child for stmt in statements for child in ast.walk(stmt)
+                        patched.update(child for stmt in owner.body for child in ast.walk(stmt)
                                        if isinstance(child, (ast.Call, ast.ImportFrom)))
                 invalidate(live, early_writes.get(statement, ()))
                 for call, name, expected in calls.get(statement, ()):
@@ -249,9 +271,13 @@ def literal_import_calls(tree, *, recognize_mock):
         yield from walk_block(body, {})
 
 
+def _argument(call, name, position):
+    return (call.args[position] if len(call.args) > position else
+            next((kw.value for kw in call.keywords if kw.arg == name), None))
+
+
 def _literal_argument(call, name, position):
-    arg = (call.args[position] if len(call.args) > position else
-           next((kw.value for kw in call.keywords if kw.arg == name), None))
+    arg = _argument(call, name, position)
     return arg if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
 
 
