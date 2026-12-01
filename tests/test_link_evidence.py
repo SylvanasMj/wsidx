@@ -176,6 +176,28 @@ class LinkEvidenceTests(unittest.TestCase):
                     offset = hit["token_offset"]
                     self.assertEqual("live.md", hit["snippet"][offset:offset + 7])
 
+    def test_quoted_blocks_and_multiline_code_stop_at_their_rendered_boundaries(self):
+        self.write("draft.md", "hidden")
+        self.write("stable.md", "visible")
+        self.write("quoted.md", (
+            "> <!-- docs example\n> [hide](draft.md)\n> --> [also hidden](draft.md)\n> [open](stable.md)\n"
+            "\n> ```md\n> <!--\n> ```\n> [open](stable.md)\n\n> > <!-- unclosed nested block\n"
+            "> > [hide](draft.md)\n> [open](stable.md)\n"
+        ))
+        self.write("code.md", (
+            "Open ``literal example\n[a](draft.md) <!-- hidden marker [b](draft.md) -->\n"
+            "[old]: draft.md\nend`` then [open](stable.md)\n\nUse [current][old].\n\n[old]: stable.md\n"
+        ))
+        for backend in ("jsonl", "sqlite"):
+            with self.subTest(backend=backend):
+                self.cli("project", "enable", "--storage", backend)
+                self.assertEqual([], self.refs("draft.md"))
+                rows = self.refs("stable.md", "--resolved", "--nearest")
+                paths = {row["path"]: [row, *row.get("additional_occurrences", [])] for row in rows}
+                self.assertEqual([4, 9, 13], [hit["line"] for hit in paths["quoted.md"]])
+                self.assertEqual([4, 6], [hit["line"] for hit in paths["code.md"]])
+                self.assertEqual(8, paths["code.md"][1]["definition"]["line"])
+
     def test_reference_definition_changes_or_late_target_only_recheck_their_sources(self):
         self.write("a/policy.md", "A")
         self.write("b/policy.md", "B")
@@ -234,7 +256,7 @@ class LinkEvidenceTests(unittest.TestCase):
         self.write("b/config.md", "target")
         for backend in ("jsonl", "sqlite"):
             with self.subTest(backend=backend):
-                with patch.object(build_pipeline, "REFERENCE_REVISION", 5):
+                with patch.object(build_pipeline, "REFERENCE_REVISION", build_pipeline.REFERENCE_REVISION - 1):
                     self.cli("project", "enable", "--storage", backend)
                 old = self.cli("panel", "ask", "refs", "b/config.md", "--brief")[0]
                 self.assertEqual("rebuild-for-current-rules", old["routes"][0]["relation_rules"]["state"])

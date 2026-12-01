@@ -5,7 +5,7 @@ outside this module. This module intentionally has no dependencies.
 """
 
 SCHEMA = "wsidx.v1"
-REFERENCE_REVISION = 6
+REFERENCE_REVISION = 7
 
 # On-disk index layout and generation publication contract.
 INDEX_DIRNAME = ".wsidx"

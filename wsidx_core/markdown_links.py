@@ -14,10 +14,10 @@ _REFERENCE = r"!?\[(?P<text>" + _LABEL + r")\](?:\[(?P<id>(?:\\.|[^\[\]\\])*)\])
 _LINK_RE = re.compile(_INLINE + "|" + _REFERENCE)
 _DEFINITION = re.compile(r"^ {0,3}\[(?P<id>(?:\\.|[^\[\]\\])+)\]:[ \t]*" + _DEST + _TITLE + r"[ \t]*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-_TICKS = re.compile(r"`+")
 _INLINE_MARK = re.compile(r"<!--|`+")
 _HTML_BLOCK = re.compile(r"^ {0,3}<!--")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_QUOTE = re.compile(r" {0,3}>[ \t]?")
 
 
 def _label_key(value):
@@ -26,7 +26,7 @@ def _label_key(value):
 
 def document_context(text, lines):
     has_comments = "<!--" in text
-    if has_comments or "]:" in text or (("](" in text or "][" in text) and ("```" in text or "~~~" in text)):
+    if has_comments or "]:" in text or (("](" in text or "][" in text) and ("`" in text or "~~~" in text)):
         return Definitions(lines, has_comments)
     return None
 
@@ -35,7 +35,20 @@ def _line_kinds(lines, has_comments):
     fence = ""
     block_comment = False
     paragraph = False
+    depth = 0
     for line in lines:
+        # A quote prefix is outside its contained HTML block or fence. A raw
+        # block at the outer level, however, owns any quote marks in its body.
+        offset = 0
+        level = 0
+        while (level < depth or not (fence or block_comment)) and (quote := _QUOTE.match(line, offset)):
+            level += 1
+            offset = quote.end()
+        if level != depth:
+            depth = level
+            block_comment = paragraph = False
+            fence = ""
+        line = line[offset:]
         if has_comments and (block_comment or (not fence and _HTML_BLOCK.match(line))):
             # Markdown resumes on the next line after a type-2 HTML block.
             block_comment = "-->" not in line
@@ -54,12 +67,13 @@ def _line_kinds(lines, has_comments):
             yield "code"
         elif fence or (not paragraph and line.startswith(("    ", "\t"))):
             yield "code"
-        elif has_comments and _HEADING.match(line):
+        elif _HEADING.match(line):
             paragraph = False
             yield "heading"
         else:
+            previous = paragraph
             paragraph = bool(line.strip())
-            yield "text" if paragraph else "blank"
+            yield ("text" if previous else "start") if paragraph else "blank"
 
 
 def _escaped(text, offset):
@@ -69,11 +83,12 @@ def _escaped(text, offset):
     return (offset - before) % 2
 
 
-def _inline_comments(lines, first, stop, ranges):
-    """Map closed inline comments in the paragraph back to their original columns."""
+def _inline_regions(lines, first, stop, comments, code_spans):
+    """Map matched comments and code spans back to original source columns."""
     paragraph = "\n".join(lines[first:stop])
     starts = [0, *(match.end() for match in re.finditer("\n", paragraph))]
     marks = list(_INLINE_MARK.finditer(paragraph))
+    last_close = paragraph.rfind("-->")
     # A matched code span owns its contents, including literal comment openers.
     closes = _tick_closures([m for m in marks if m[0][0] == "`"])
     skip = 0
@@ -82,15 +97,23 @@ def _inline_comments(lines, first, stop, ranges):
         if start < skip or _escaped(paragraph, start):
             continue
         if m[0] != "<!--":
-            skip = closes.get(start) or m.end()
-            continue
-        close = paragraph.find("-->", m.end())
-        if close < 0:
-            break
-        skip = close + 3
+            skip = closes.get(start)
+            if skip is None:
+                skip = m.end()
+                continue
+            ranges = code_spans
+        else:
+            if last_close < m.end():
+                continue
+            close = paragraph.find("-->", m.end())
+            skip = close + 3
+            ranges = comments
         for index in range(bisect_right(starts, start) - 1, bisect_right(starts, skip - 1)):
             number = first + index + 1
-            bounds = max(0, start - starts[index]), min(len(lines[number - 1]), skip - starts[index])
+            line = lines[number - 1]
+            if ranges is code_spans and "[" not in line:
+                continue
+            bounds = max(0, start - starts[index]), min(len(line), skip - starts[index])
             ranges.setdefault(number, []).append(bounds)
 
 
@@ -102,6 +125,7 @@ class Definitions:
         self.definition_lines = set()
         self.code_lines = set()
         self.comments = {}
+        self.code_spans = {}
         possible = []
         first = 0
         has_inline = False
@@ -109,26 +133,31 @@ class Definitions:
             number, line = index + 1, lines[index]
             if kind != "text":
                 if has_inline:
-                    _inline_comments(lines, first, index, self.comments)
+                    _inline_regions(lines, first, index, self.comments, self.code_spans)
                     has_inline = False
-                first = index + 1
+                first = index if kind == "start" else index + 1
             if kind == "comment":
                 self.comments[number] = [(0, len(line))]
-            elif kind == "heading" and "<!--" in line:
-                _inline_comments(lines, index, index + 1, self.comments)
+            elif kind == "heading" and ("`" in line or "<!--" in line):
+                _inline_regions(lines, index, index + 1, self.comments, self.code_spans)
             elif kind == "code":
                 if "[" in line:
                     if "]:" in line and _DEFINITION.fullmatch(line.lstrip()):
                         self.definition_lines.add(number)
                     self.code_lines.add(number)
-            elif kind == "text":
-                has_inline |= has_comments and "<!--" in line
+            elif kind in ("text", "start"):
+                has_inline |= "`" in line or "<!--" in line
                 if "]:" in line:
                     possible.append(number)
         if has_inline:
-            _inline_comments(lines, first, len(lines), self.comments)
+            _inline_regions(lines, first, len(lines), self.comments, self.code_spans)
         for number in possible:
-            if number in self.comments or not (match := _DEFINITION.fullmatch(lines[number - 1])):
+            if number in self.comments:
+                continue
+            if not (match := _DEFINITION.fullmatch(lines[number - 1])):
+                continue
+            if any(left <= match.start("id") < right for left, right in self.code_spans.get(number, ())):
+                self.definition_lines.add(number)
                 continue
             group = "angle" if match["angle"] is not None else "bare"
             if group == "bare" and not match[group]:
@@ -148,16 +177,6 @@ def _tick_closures(ticks):
         closes[tick.start()] = next_by_length.get(length)
         next_by_length[length] = tick.end()
     return closes
-
-
-def _code_spans(line, first, stop):
-    ticks = list(_TICKS.finditer(line, first, stop))
-    closes = _tick_closures(ticks)
-    previous_end = 0
-    for tick in ticks:
-        if tick.start() >= previous_end and closes[tick.start()] is not None:
-            previous_end = closes[tick.start()]
-            yield tick.start(), previous_end
 
 
 def link_spans(line, number, definitions):
@@ -180,7 +199,7 @@ def link_spans(line, number, definitions):
 
 
 def _visible_links(line, first, stop, number, definitions):
-    code = _code_spans(line, first, stop) if line.find("`", first, stop) >= 0 else iter(())
+    code = iter(definitions.code_spans.get(number, ())) if definitions else iter(())
     code_span = next(code, None)
     block = line.startswith(("    ", "\t")) or (definitions and number in definitions.code_lines)
     pattern = _LINK_RE if definitions or "][" in line else _INLINE_RE
