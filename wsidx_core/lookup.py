@@ -1,6 +1,10 @@
 """Resolve indexed paths without losing literal filenames or picking an arbitrary match."""
 
 
+def has_current_prefix(path):
+    return path.startswith(("./", ".\\"))
+
+
 def norm(path):
     path = path.replace("\\", "/")
     while path.startswith("./"):
@@ -10,6 +14,7 @@ def norm(path):
 
 def resolve_candidates(manifest, query, *, exact_path=False):
     """Prefer the literal relative path, then a case-folded path, then a component suffix."""
+    exact_path = exact_path or has_current_prefix(query)
     query = norm(query)
     folded = query.casefold()
     suffix = "/" + folded

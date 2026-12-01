@@ -106,6 +106,27 @@ class CommandCompatibilityTests(unittest.TestCase):
                 target, = [r["record"] for r in rows if r.get("record", {}).get("section") == "target"]
                 self.assertEqual((target["path"], target["state"]), ("only.py", "missing"))
 
+    def test_cli_current_directory_paths_do_not_fall_back_to_nested_names_or_task_terms(self):
+        (self.root / "extra").mkdir()
+        self.write("extra/only.py", "value = 1\n")
+        self.write("extra/config.py", "other = 2\n")
+        for backend in ("jsonl", "sqlite"):
+            with self.subTest(backend=backend):
+                self.call("project", "enable", "--storage", backend)
+                for prefix in ("./", ".\\"):
+                    missing = prefix + "only.py"
+                    self.assertIsNone(self.call("refs", missing)[0]["resolved"])
+                    self.assertEqual(self.call("search", "--exact", missing)[1:], [])
+                    impact, = self.call("impact", missing)
+                    self.assertEqual("unresolved-path", impact["seed_mode"])
+                    code, rows, _ = run_cli(self.root, "check", "--graph-only", missing)
+                    target, = [row for row in rows if row.get("section") == "target"]
+                    self.assertEqual((code, target["path"], target["state"]), (5, "only.py", "missing"))
+                    present = prefix + "config.py"
+                    self.assertEqual(self.call("refs", present)[0]["resolved"], "config.py")
+                    self.assertEqual([r["path"] for r in self.call("search", "--exact", present)[1:]], ["config.py"])
+                self.assertEqual(self.call("refs", "only.py")[0]["resolved"], "extra/only.py")
+
     def test_impact_returns_unverified_candidate_with_provenance(self):
         self.call("build")
         generation = current_index_dir(self.root)

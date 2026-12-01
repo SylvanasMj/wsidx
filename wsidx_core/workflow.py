@@ -14,7 +14,7 @@ from wsidx_core.freshness import relation_rule_status, staleness_probe
 from wsidx_core.generation_store import current_index_dir, generation_id_at, index_read_scope, is_sqlite_index, read_manifest
 from wsidx_core.graph import related_paths, verified_python_import
 from wsidx_core.panel_access import PanelRequestError, PanelTree, assert_owned, ready_panel
-from wsidx_core.panels import relative_path
+from wsidx_core.panels import is_basename_query, query_path, relative_path
 from wsidx_core.project_sources import live_check
 from wsidx_core.store import incoming_edge_reader
 from wsidx_core.workspace_scan import SKIP_DIRS, ignored, is_directory_link, load_ignore
@@ -123,10 +123,10 @@ def locate(root, query, limit, run_panel):
     tree = PanelTree(root)
     panel_id, separator, selected = query.partition(":")
     if separator:
-        hit = _location(tree, tree.resolve(panel_id), selected)
+        hit = _location(tree, tree.resolve(panel_id), query_path(selected))
     else:
-        name = relative_path(query)
-        if "/" not in name:
+        name = query_path(query)
+        if is_basename_query(query):
             indexed = _indexed_name(tree, name, limit, run_panel)
             return indexed if indexed is not None else _page("filesystem", _live_names(tree, name), limit)
         panel, relative = tree.owner(name)
@@ -279,7 +279,7 @@ def _scoped_impact(root, target, via, limit):
     name, _, target_path = target.partition(":")
     panel = tree.resolve(name)
     directory = tree.directory(panel)
-    branch = relative_path(via)
+    branch = query_path(via)
     with index_read_scope():
         status, active = ready_panel(tree, panel)
         if active is None:

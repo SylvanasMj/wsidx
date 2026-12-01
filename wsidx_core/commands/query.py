@@ -10,7 +10,7 @@ from wsidx_core.edge_access import scan_edges
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
 from wsidx_core.freshness import workspace_changes
 from wsidx_core.generation_store import is_sqlite_index
-from wsidx_core.lookup import norm, resolve_candidates
+from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.report import cover, emit, note
 from wsidx_core.search import search_norm, search_terms, _search_field_values, _search_match
 from wsidx_core.store import IndexView, incoming_edge_reader, index_dir, load_index
@@ -66,7 +66,7 @@ def cmd_find(args):
 
 def _exact_search(args, manifest, meta):
     query = norm(args.query).casefold()
-    field = args.field or ("path" if "/" in query else "basename")
+    field = args.field or ("path" if "/" in query or has_current_prefix(args.query) else "basename")
     scope = norm(args.scope).rstrip("/").casefold() if args.scope else ""
     matches = []
     candidates = meta.index_dir.exact(query, field) if manifest is None else manifest

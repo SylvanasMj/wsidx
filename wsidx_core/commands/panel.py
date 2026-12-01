@@ -21,7 +21,8 @@ from wsidx_core.panel_access import (
 from wsidx_core.panel_links import anchor_candidates, target_keys
 from wsidx_core.panel_views import brief_reply, brief_route, compact_reply, compact_route, reference_state
 from wsidx_core.panels import (
-    PanelBusyError, PanelConfigError, child_directory, panel_boundaries, panel_id, panel_lock, relative_path, update_mount,
+    PanelBusyError, PanelConfigError, child_directory, is_basename_query, panel_boundaries, panel_id, panel_lock,
+    query_path, relative_path, update_mount,
 )
 from wsidx_core.report import collect_records, cover, emit
 from wsidx_core.store import IndexView, load_index
@@ -138,8 +139,8 @@ def _routes(tree, args):
             if args.to or args.topic is not None or args.all:
                 raise PanelRequestError("面板限定路径请单独用作路由条件")
             name, query = query.split(":", 1)
-            return [(tree.resolve(name), relative_path(query))], "qualified-path"
-        query = relative_path(query)
+            return [(tree.resolve(name), query_path(query))], "qualified-path"
+        query = query_path(query)
         if query == "-":
             raise PanelRequestError("请直接指定文件路径")
     if args.to:
@@ -147,7 +148,7 @@ def _routes(tree, args):
         return [(panel, query) for panel in panels], "explicit"
     if args.all:
         return [(panel, query) for panel in tree.walk()], "all"
-    if args.exact and "/" not in query and args.topic is None:
+    if args.exact and is_basename_query(args.query) and args.topic is None:
         return [(panel, query) for panel in tree.walk()], "basename"
     if args.topic is not None or (not is_path and query):
         text = (args.topic if args.topic is not None else query).strip().casefold()
@@ -303,11 +304,10 @@ def _ask(tree, args, parser, dispatch):
             root = tree.directory(panel)
             exact_field = None
             if args.exact:
-                exact_field = "path" if (route_by in ("qualified-path", "workspace-path") or "/" in query) else "basename"
+                exact_field = "basename" if is_basename_query(args.query) else "path"
             if args.command in PATH_COMMANDS or exact_field == "path":
                 assert_owned(root, query, status["panel_boundaries"])
-            exact_path = args.command in PATH_COMMANDS and (
-                route_by == "qualified-path" or "/" in args.query.replace("\\", "/"))
+            exact_path = args.command in PATH_COMMANDS and not is_basename_query(args.query)
             code, records = _read(parser, dispatch, root, index, args.command, [query], limit, args.content,
                                   exact_field=exact_field, exact_path=exact_path,
                                   overview_brief=overview_brief, graph_only=args.graph_only)
@@ -413,7 +413,7 @@ def _expand(tree, args, parser, dispatch):
     elif not separator:
         raise PanelRequestError("展开引用需要 面板ID:相对路径")
     else:
-        path = relative_path(path)
+        path = query_path(path)
     panel = tree.resolve(name)
     root = tree.directory(panel)
     status, active = ready_panel(tree, panel, args.generation)

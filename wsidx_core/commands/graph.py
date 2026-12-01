@@ -8,7 +8,7 @@ from wsidx_core.cochange import git_commits, cochange_pairs, cochange_metrics, o
 from wsidx_core.contracts import CANDIDATES_FILE
 from wsidx_core.generation_store import is_sqlite_index
 from wsidx_core.graph import edge_type_of, representative_edge_key
-from wsidx_core.lookup import norm, resolve_candidates
+from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.report import cover, emit, note
 from wsidx_core.store import IndexView, incoming_edge_reader, index_dir, load_index
 from wsidx_core.commands.common import read_stdin_paths
@@ -38,7 +38,7 @@ def _sqlite_reference_resolver(index, exact_path):
     def lookup(query):
         nonlocal manifest
         matches = index.exact(norm(query).casefold(), "path")
-        if matches or exact_path:
+        if matches or exact_path or has_current_prefix(query):
             return resolve_candidates(matches, query, exact_path=True)
         # Preserve the existing path precedence and suffix/basename ambiguity.
         if manifest is None:
@@ -370,7 +370,7 @@ def cmd_impact(args):
         return 2
     man, edges, meta = idx
 
-    # ── 种子解析：**路径优先**；路径解析不到才当"任务词"（与 focus 同一口径）✓
+    # 显式指定当前目录的路径仅查该文件，其他未命中的输入可作为任务词。
     target = args.target
     seeds, seed_mode, terms = [], None, []
     match = resolve_candidates(man, target)
@@ -381,6 +381,8 @@ def cmd_impact(args):
         return 0
     if match["path"]:
         seeds, seed_mode = [match["path"]], "path"
+    elif has_current_prefix(target):
+        seed_mode = "unresolved-path"
     else:
         terms = [t for t in re.split(r"[\s,，、/\\|]+", target or "") if t]
         for r in man:

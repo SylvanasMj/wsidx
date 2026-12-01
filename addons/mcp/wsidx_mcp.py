@@ -40,6 +40,7 @@ def build_server(root: Path, query_cache=None):
 
     from wsidx_core.cli import build_parser, main as wsidx_main
     from wsidx_core.query_cache import QueryCache, SAMPLE_SECONDS
+    from wsidx_core.panels import is_basename_query
     from wsidx_core.report import collect_records
     from wsidx_core.sqlite_store import cache_index_reads
     from wsidx_core.workflow import literal_locations, locate, supplement
@@ -133,7 +134,7 @@ def build_server(root: Path, query_cache=None):
         args = ["ask", "--exact", f"--{format}", f"--limit={limit}"]
         if panel is not None:
             args.append(f"--to={panel}")
-        elif not any(character in path for character in "/\\:"):
+        elif is_basename_query(path):
             args.append("--all")
         return query(*args, "--", "search", path)
 

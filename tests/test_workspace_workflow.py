@@ -26,8 +26,8 @@ class WorkspaceWorkflowTests(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(source, encoding="utf-8")
 
-    def cli(self, *arguments):
-        exit_code, records, diagnostics = run_cli(self.root, *arguments)
+    def cli(self, *arguments, root=None):
+        exit_code, records, diagnostics = run_cli(root or self.root, *arguments)
         self.assertEqual(0, exit_code, (records, diagnostics))
         return records
 
@@ -67,6 +67,42 @@ class WorkspaceWorkflowTests(unittest.TestCase):
                 self.assertEqual("not-checked", result["new_paths"])
                 self.assertTrue(result["truncated"])
                 self.assertEqual(2, result["total"])
+
+    def test_current_directory_paths_keep_exact_ownership(self):
+        self.write("nested/settings.json", "{}")
+        self.write("nested/deeper/settings.json", "{}")
+        self.write("other/settings.json", "{}")
+        self.write("other/only.json", "{}")
+        self.write("settings.json", "{}")
+        self.write("root-guide.md", "[root](./settings.json)")
+        self.cli("panel", "register", "child", "nested")
+        for storage in ("jsonl", "sqlite"):
+            with self.subTest(storage=storage):
+                for root in (self.root, self.root / "nested"):
+                    self.cli("project", "enable", "--storage", storage, root=root)
+                for query in ("./settings.json", ".\\settings.json", ".:settings.json"):
+                    location, = locate(self.root, query, 4, self.fail)["locations"]
+                    self.assertEqual({"path": "settings.json", "target": ".:settings.json"}, location)
+                    files, = self.cli("panel", "ask", "--brief", "--exact", "search", query)
+                    self.assertEqual([r["paths"] for r in files["routes"]], [["settings.json"]])
+                    refs, = self.cli("panel", "ask", "--brief", "refs", query)
+                    self.assertEqual([(r["path"], r["line"]) for r in refs["routes"][0]["references"]],
+                                     [("root-guide.md", 1)])
+                self.assertEqual(locate(self.root, "./only.json", 4, self.fail)["locations"], [])
+                files, = self.cli("panel", "ask", "--brief", "--exact", "search", "./only.json")
+                self.assertEqual([r["paths"] for r in files["routes"]], [[]])
+                refs, = self.cli("panel", "ask", "--brief", "refs", "./only.json")
+                self.assertNotIn("target", refs["routes"][0])
+                child, = locate(self.root, "./nested/settings.json", 4, self.fail)["locations"]
+                self.assertEqual("child:settings.json", child["target"])
+                paths, = self.cli("panel", "ask", "--to=child", "--brief", "--exact", "search", "./settings.json")
+                self.assertEqual(["settings.json"], paths["routes"][0]["paths"])
+                self.assertEqual(4, locate(self.root, "settings.json", 4, self.panel)["total"])
+
+        for query in ("./../settings.json", ".//settings.json", "/settings.json",
+                      r"C:\settings.json", r"\\server\share\settings.json", ".:./nested/settings.json"):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                locate(self.root, query, 4, self.fail)
 
     @unittest.skipUnless(shutil.which("rg"), "ripgrep unavailable")
     def test_literal_locations_return_only_positions_with_scope_and_limit(self):

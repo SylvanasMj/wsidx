@@ -11,6 +11,55 @@ from wsidx_core.generation_store import current_index_dir, index_read_scope, rea
 
 
 class PythonEvidenceTests(unittest.TestCase):
+    def test_literal_calls_keep_the_binding_at_the_point_of_execution(self):
+        binding = "from importlib import import_module as load\n"
+        replace = "from hooks import preview as load\n"
+        samples = {
+            "ordered.py": binding + "real = load('dep')\n" + replace + "sample = load('dep')\n",
+            "same_line.py": binding + "load('dep'); load = print; load('dep')\n",
+            "rhs.py": binding + "load = load('dep')\nload('dep')\n",
+            "function.py": ("def read():\n    " + binding + "    real = load('dep')\n    " + replace
+                            + "    sample = load('dep')\n"),
+            "unbound.py": binding + "def read():\n    load('dep')\n    load = print\n",
+            "conditional.py": binding + "if flag:\n    load = print\nload('dep')\n",
+            "guarded.py": ("if __name__ == '__main__':\n    " + binding + "    load('dep')\n"
+                           "else:\n    load('dep')\nload('dep')\n"),
+            "nested.py": ("def read(flag):\n    if flag:\n        " + binding + "        load('dep')\n"
+                          "    else:\n        load('dep')\n    load('dep')\n"),
+            "branches.py": ("if flag:\n    " + binding + "else:\n    " + binding + "load('dep')\n"),
+            "try_body.py": ("try:\n    " + binding + "    load('dep')\nexcept Exception:\n    load('dep')\n"
+                            "else:\n    load('dep')\nload('dep')\n"),
+            "with_body.py": ("with manager():\n    " + binding + "    load('dep')\nload('dep')\n"),
+            "deferred.py": binding + "def later(): return load('dep')\n" + replace + "later()\n",
+            "generator.py": binding + "later = (load('dep') for _ in [1])\n" + replace + "list(later)\n",
+            "restored.py": binding + "from hooks import *\nload('dep')\n" + binding + "load('dep')\n",
+            "patched.py": ("import importlib as first, importlib as second\nfrom unittest.mock import patch as p\n"
+                           "with p.object(first, 'import_module', return_value=None):\n    second.import_module('dep')\n"
+                           "with p.object(first, 'reload', return_value=None):\n    second.import_module('dep')\n"
+                           "with p.object(unrelated, 'import_module', return_value=None):\n    second.import_module('dep')\n"
+                           "first.import_module('dep')\n"),
+            "transparent.py": ("import importlib as lib\nfrom hooks import transparent as p\n"
+                               "with p.object(lib, 'import_module'):\n    lib.import_module('dep')\n"),
+        }
+        expected = {("ordered.py", 2), ("same_line.py", 2), ("rhs.py", 2), ("function.py", 3),
+                    ("restored.py", 5), ("patched.py", 6), ("patched.py", 8), ("patched.py", 9),
+                    ("transparent.py", 4), ("guarded.py", 3), ("nested.py", 4), ("branches.py", 5),
+                    ("try_body.py", 3), ("try_body.py", 7), ("with_body.py", 3)}
+        for storage in ("jsonl", "sqlite"):
+            with self.subTest(storage=storage), make_workspace() as tmp:
+                root = Path(tmp)
+                (root / "dep.py").touch()
+                (root / "hooks.py").write_text("preview = print\n")
+                for path, source in samples.items():
+                    (root / path).write_text(source)
+                self.assertEqual(0, run_cli(root, "project", "enable", "--storage", storage)[0])
+                code, rows, _ = run_cli(root, "refs", "dep.py", "--occurrences")
+                self.assertEqual(0, code)
+                actual = [(row["path"], occ["line"]) for row in rows
+                          if row.get("form") == "python-dynamic-import" and row["verification_state"] == "verified"
+                          for occ in (row, *row.get("additional_occurrences", ()))]
+                self.assertCountEqual(expected, actual)
+
     def test_rebindings_do_not_claim_a_dynamic_import(self):
         binding = "from importlib import import_module as load\n"
         samples = {

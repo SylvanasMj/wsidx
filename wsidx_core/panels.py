@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 
 from wsidx_core.contracts import INDEX_DIRNAME
 from wsidx_core.filesystem_paths import long_path, workspace_path
+from wsidx_core.lookup import norm
 from wsidx_core.workspace_scan import SKIP_DIRS, is_directory_link
 
 
@@ -34,6 +35,16 @@ def relative_path(value):
            or re.search(r'[<>:"|?*\x00-\x1f]', part) for part in parts):
         raise PanelConfigError(f"需要面板内的相对路径：{value!r}")
     return "/".join(parts)
+
+
+def query_path(value):
+    """Accept leading current-directory components on user-supplied paths."""
+    return relative_path(norm(value))
+
+
+def is_basename_query(value):
+    """Classify the original spelling before removing a directory prefix."""
+    return not any(separator in value for separator in "/\\:")
 
 
 def panel_id(value):

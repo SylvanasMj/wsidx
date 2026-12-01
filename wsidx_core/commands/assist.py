@@ -10,7 +10,7 @@ from wsidx_core.edge_access import EDGE_FILE, IncomingEdgeIndex, scan_edges
 from wsidx_core.generation_store import close_index_reads, is_sqlite_index
 from wsidx_core.freshness import brief_status
 from wsidx_core.graph import related_paths, verified_python_import
-from wsidx_core.lookup import resolve_candidates
+from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.project_sources import live_check
 from wsidx_core.report import cover, emit
 from wsidx_core.store import IndexView, index_dir, load_index
@@ -119,14 +119,14 @@ def cmd_context(args):
 
 def _resolve_input(root, manifest, records, given, *, exact_path=False):
     try:
-        path = (root / given).resolve().relative_to(root).as_posix()
+        path = (root / norm(given)).resolve().relative_to(root).as_posix()
     except (OSError, ValueError, RuntimeError):
         return {"state": "invalid-path", "input": given}
     if path == ".":
         return {"state": "invalid-path", "input": given}
     if path in records or (root / path).exists():
         return {"path": path}
-    if "/" not in path and not exact_path:
+    if "/" not in path and not exact_path and not has_current_prefix(given):
         match = resolve_candidates(manifest, path)
         if match["ambiguous"]:
             return {"state": "ambiguous-path", "input": given, "candidates": match["candidates"]}
