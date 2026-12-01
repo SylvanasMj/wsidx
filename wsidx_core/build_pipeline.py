@@ -21,6 +21,7 @@ from wsidx_core.generation_store import (
 from wsidx_core.graph import (
     RESOLVED_PATH_EVIDENCE, edge_type_of, evidence_class_of, name_maps_of, relation_counts, scope_distance, score_relations,
 )
+from wsidx_core.markdown_links import document_context
 from wsidx_core.references import MARKDOWN_EXTENSIONS, REVISION as REFERENCE_REVISION, references_at
 from wsidx_core.report import emit, note
 from wsidx_core.text_reader import read_text
@@ -38,9 +39,8 @@ def analysis_profile(content_cap_mb, modules, boundaries=(), panel_anchors=False
     }
     python = modules.enabled.get("python-imports")
     if root is not None and python:
-        package = python.root_package(workspace_path(root))
-        if package:
-            profile["python_root_package"] = package
+        from wsidx_core.panels import registered_workspace_path
+        profile.update(python.package_profile(workspace_path(root), registered_workspace_path(root)))
     if boundaries:
         profile["panel_boundaries"] = list(boundaries)
     if boundaries or panel_anchors:
@@ -298,7 +298,8 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
             txt = txt.replace("\r\n", "\n").replace("\r", "\n")
             imports, error = python_analyzer.read_imports(
                 txt, rel, paths, initializer, panel_anchors=panel_anchors,
-                root_package=profile.get("python_root_package", ""))
+                root_package=profile.get("python_root_package", ""),
+                namespace_package=profile.get("python_namespace_package", ""))
             r.pop("python_import_error", None)
             if error:
                 r["python_import_error"] = error
@@ -309,13 +310,18 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
             lines = txt.splitlines()
         source_dir = posixpath.dirname(rel)
         extract_references = markdown_references if r["ext"] in MARKDOWN_EXTENSIONS else plain_references
+        definitions = document_context(txt, lines) if extract_references is markdown_references else None
         for lineno, line in enumerate(lines, 1):
-            tokens = chain(extract_references(line, names, numbers, source_dir, paths),
-                           imports.get(lineno, ()))
+            text_refs = (extract_references(line, names, numbers, source_dir, paths,
+                                            definitions=definitions, number=lineno)
+                         if definitions else extract_references(line, names, numbers, source_dir, paths))
+            tokens = chain(text_refs, imports.get(lineno, ()))
             # ★ 预先算好「去掉首尾空白后的行」以及 token 位置的换算量
             stripped = line.strip()
             lead = len(line) - len(line.lstrip())
-            for form, tok, raw_pos, literal, cands in tokens:
+            for token in tokens:
+                form, tok, raw_pos, literal, cands = token[:5]
+                provenance = {"definition": token[5]} if len(token) == 6 else source
                 if not cands:
                     # ★ 本地解析不到 ⇒ 记为外部锚点（供跨空间解析），**不丢弃** ✓
                     ek = (rel, form, tok)
@@ -330,7 +336,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
                                 "token_literal": literal, "line": lineno,
                                 "token_offset": pos - lo,
                                 "snippet": stripped[lo: pos + len(literal) + SNIPPET_PAD],
-                                **source}
+                                **provenance}
                     continue
                 # ★ 以 token **原文**为中心截取 ⇒ 原文必定在 snippet 内（判据 §1 ①-b 要求 100%）
                 pos = max(0, raw_pos - lead)
@@ -343,10 +349,13 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
                     if key in edges:
                         edge = edges[key]
                         edge["count"] += 1
-                        edge.setdefault("additional_occurrences", []).append({
+                        occurrence = {
                             "line": lineno, "snippet": snip, "token_literal": literal,
                             "token_offset": pos - lo, "column": raw_pos + 1,
-                        })
+                        }
+                        if "definition" in provenance:
+                            occurrence["definition"] = provenance["definition"]
+                        edge.setdefault("additional_occurrences", []).append(occurrence)
                         continue
                     # ★ 判据 §1 ①-2：证据形态只算**一次**，`edge_type` **只从它派生** ——
                     #   绝不给 `edge_type_of` 喂别的信息（那会让它从"确定性派生"退化成"语义猜测"）✗✓
@@ -369,7 +378,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
                                   "candidates": len(cands),
                                   # ★ 2026-09-27 加：目录树距离（0=同目录）。见 scope_distance() 的注释
                                   "scope_distance": scope_distance(rel, to),
-                                  **source}
+                                  **provenance}
 
     if snapshot is not None:
         patch = tracking.plan_sqlite_relations(list(edges.values()), list(externals.values()), by_path, unchanged)
@@ -461,7 +470,8 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
             "invalid": "已被证伪（预留，本期不产出）",
         },
         "coverage": {
-            "forms": ["filename-token", "K-number-token", "quoted-relative-path", "markdown-inline-link"]
+            "forms": ["filename-token", "K-number-token", "quoted-relative-path", "markdown-inline-link",
+                      "markdown-reference-link"]
                      + (["python-import", "python-dynamic-import"] if python_analyzer else []),
             **analysis_coverage,
             **({"panel_boundaries": boundaries} if boundaries else {}),

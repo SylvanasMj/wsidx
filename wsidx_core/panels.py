@@ -120,6 +120,23 @@ def panel_boundaries(root):
     return sorted(mount.directory for mount in read_mounts(root))
 
 
+def registered_workspace_path(root):
+    """Walk explicit parent mounts and recover this panel's path from the top."""
+    directory = Path(workspace_path(root))
+    owner = directory
+    for parent in directory.parents:
+        if not _registry_path(parent).is_file():
+            continue
+        try:
+            mounts = read_mounts(parent)
+        except PanelConfigError:
+            # An unrelated enclosing workspace cannot establish ownership.
+            continue
+        if any(parent / mount.directory == owner for mount in mounts):
+            owner = parent
+    return directory.relative_to(owner).as_posix() if owner != directory else None
+
+
 def indexed_boundaries(meta):
     return (meta.get("analysis_profile") or {}).get("panel_boundaries", [])
 

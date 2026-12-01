@@ -74,6 +74,67 @@ class LinkEvidenceTests(unittest.TestCase):
                 self.assertEqual(after, self.refs("b/config.md", "--nearest", "--resolved"))
                 (self.root / "b/config.md").unlink()
 
+    def test_reference_uses_expand_to_the_first_definition_and_preserve_both_coordinates(self):
+        self.write("docs/start/policy.md", "local")
+        self.write("docs/archive/policy.md", "archive")
+        destination = "../archive/policy.md#fees"
+        self.write("docs/start/by-id.md", (
+            "[旧政策][archive]\n\n[Archive]: " + destination + ' "policy.md"\n'
+            "[archive]: policy.md\n![archive][] [aRchIVE]\n"
+            "`[code][archive]` and \\[escaped][archive]\n"
+            "[unused]: policy.md\n"
+        ))
+        self.write("docs/start/examples.md", (
+            "~~~md\n[other]: policy.md\n[ignored][other]\n~~~\n"
+            "    [indent]: policy.md\n[unbound][other] [policy.md][indent]\n"
+        ))
+        self.write("docs/start/undefined.md", "[policy.md][archive] [foo][policy.md]\n")
+        self.write("docs/start/inline-code.md", "```markdown\n[ignored](policy.md)\n```\n")
+        for backend in ("jsonl", "sqlite"):
+            with self.subTest(backend=backend):
+                self.cli("project", "enable", "--storage", backend)
+                self.assertEqual([], self.refs("docs/start/policy.md"))
+                for selectors in ((), ("--nearest", "--resolved")):
+                    row, = self.refs("docs/archive/policy.md", *selectors)
+                    self.assertEqual(("docs/start/by-id.md", 1, 3, "unique", "verified"), (
+                        row["path"], row["line"], row["count"], row["resolution"], row["verification_state"]))
+                    hits = [row, *row["additional_occurrences"]]
+                    self.assertEqual([1, 5, 5], [hit["line"] for hit in hits])
+                    self.assertEqual(["[旧政策][archive]", "![archive][]", "[aRchIVE]"],
+                                     [hit["token_literal"] for hit in hits])
+                    for hit in hits:
+                        self.assertEqual({"line": 3, "column": 12, "destination": destination}, hit["definition"])
+                        start = hit["token_offset"]
+                        self.assertEqual(hit["token_literal"], hit["snippet"][start:start + len(hit["token_literal"])])
+                brief = self.cli("panel", "ask", "refs", "docs/archive/policy.md", "--brief")[0]["routes"][0]
+                _, proof = self.cli("panel", "expand", "refs", brief["target"], "--generation", brief["generation_id"],
+                                    "--item", "1", "--occurrence", "2")
+                self.assertEqual(row["definition"], proof["occurrences"][0]["definition"])
+
+    def test_reference_definition_changes_or_late_target_only_recheck_their_sources(self):
+        self.write("a/policy.md", "A")
+        self.write("b/policy.md", "B")
+        self.write("c/unrelated.md", "unrelated")
+        guide = "a/start.md"
+        for backend in ("jsonl", "sqlite"):
+            with self.subTest(backend=backend):
+                self.write(guide, "[details][old]\n[old]: <../b/policy.md?q#fees>\n")
+                self.cli("project", "enable", "--storage", backend)
+                self.assertEqual(1, len(self.refs("b/policy.md", "--nearest", "--resolved")))
+                self.write(guide, "[details][old]\n[old]: ../d/policy.md#fees\n")
+                changed = self.cli("project", "update", guide)[0]["audit"]
+                self.assertEqual([guide], [r["path"] for r in changed["source_reads"]])
+                self.assertEqual([], self.refs("b/policy.md"))
+                self.assertEqual([], self.refs("a/policy.md"))
+                self.write("d/policy.md", "D")
+                added = self.cli("project", "update", "d/policy.md")[0]["audit"]
+                self.assertEqual({guide, "d/policy.md"}, set(added["analyzed_sources"]))
+                after = self.refs("d/policy.md", "--nearest", "--resolved")
+                self.assertEqual((guide, 1, 2), (after[0]["path"], after[0]["line"], after[0]["definition"]["line"]))
+                self.cli("project", "enable", "--storage", backend)
+                self.assertEqual(after, self.refs("d/policy.md", "--nearest", "--resolved"))
+                (self.root / "d/policy.md").unlink()
+
     def test_distant_candidate_byte_change_rescores_untouched_source(self):
         self.write("a/config.md", b"A\n")
         self.write("a/bare.md", "See `config.md`")
@@ -108,7 +169,7 @@ class LinkEvidenceTests(unittest.TestCase):
         self.write("b/config.md", "target")
         for backend in ("jsonl", "sqlite"):
             with self.subTest(backend=backend):
-                with patch.object(build_pipeline, "REFERENCE_REVISION", 3):
+                with patch.object(build_pipeline, "REFERENCE_REVISION", 4):
                     self.cli("project", "enable", "--storage", backend)
                 old = self.cli("panel", "ask", "refs", "b/config.md", "--brief")[0]
                 self.assertEqual("rebuild-for-current-rules", old["routes"][0]["relation_rules"]["state"])

@@ -7,6 +7,7 @@ from urllib.parse import unquote
 from wsidx_core.content_profile import BINARY_EXT, CODE_EXT, DOC_EXT
 from wsidx_core.content_readers import CONTENT_MODULES
 from wsidx_core.contracts import REFERENCE_REVISION as REVISION
+from wsidx_core.markdown_links import EXTENSIONS as MARKDOWN_EXTENSIONS, link_spans
 
 
 FILENAME = r"(?<![\w.-])[\w][\w.-]*\.[\w-]+"
@@ -15,14 +16,6 @@ FILE_REFERENCE = re.compile(
     rf"|(?P<filename>{FILENAME})"
 )
 K_NUMBER = re.compile(r"\bK(\d{1,4})\b")
-MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd", ".mdx"}
-# An inline link owns its label, destination and optional title. Scanning those
-# again for bare filenames would turn an explicit target into same-name guesses.
-MARKDOWN_LINK = re.compile(
-    r"""!?\[(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*\]\([ \t]*"""
-    r"""(?:<(?P<angle>(?:\\.|[^<>\\])*)>|(?P<bare>(?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\])*\))*))"""
-    r"""(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*\)"""
-)
 URI_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:")
 EXTERNAL_EXTENSIONS = BINARY_EXT | CODE_EXT | DOC_EXT | CONTENT_MODULES.keys() | {
     ".jsx", ".tsx", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".html", ".css",
@@ -30,10 +23,12 @@ EXTERNAL_EXTENSIONS = BINARY_EXT | CODE_EXT | DOC_EXT | CONTENT_MODULES.keys() |
 }
 
 
-def references_at(line, names, numbered, source_dir, indexed_paths, panel_anchors=False, *, markdown=False):
+def references_at(line, names, numbered, source_dir, indexed_paths, panel_anchors=False, *,
+                  markdown=False, definitions=None, number=0):
     """Yield one observation per spelling per line, with its local path candidates."""
-    if markdown and "](" in line:
-        yield from _markdown_references(line, names, numbered, source_dir, indexed_paths, panel_anchors)
+    if markdown and ("](" in line or "][" in line or (definitions and "[" in line)):
+        yield from _markdown_references(line, names, numbered, source_dir, indexed_paths, panel_anchors,
+                                        definitions, number)
         return
     seen = set()
     for match in FILE_REFERENCE.finditer(line):
@@ -77,7 +72,7 @@ def references_at(line, names, numbered, source_dir, indexed_paths, panel_anchor
             yield "knumber", token, match.start(), match.group(), numbered.get(token, ())
 
 
-def _markdown_references(line, names, numbered, source_dir, indexed_paths, panel_anchors):
+def _markdown_references(line, names, numbered, source_dir, indexed_paths, panel_anchors, definitions, number):
     def plain(start, end):
         for form, token, offset, literal, paths in references_at(
                 line[start:end], names, numbered, source_dir, indexed_paths, panel_anchors):
@@ -88,13 +83,14 @@ def _markdown_references(line, names, numbered, source_dir, indexed_paths, panel
 
     seen = set()
     end = 0
-    for link in MARKDOWN_LINK.finditer(line):
-        if link.start() > end:
-            yield from plain(end, link.start())
-        end = link.end()
-        group = "angle" if link.group("angle") is not None else "bare"
-        literal = link.group(group)
-        path = literal.partition("#")[0].partition("?")[0]
+    for start, stop, offset, literal, definition in link_spans(line, number, definitions):
+        if start > end:
+            yield from plain(end, start)
+        end = stop
+        if literal is None:
+            continue
+        destination = definition["destination"] if definition else literal
+        path = destination.partition("#")[0].partition("?")[0]
         if not path or URI_SCHEME.match(path) or path.startswith("/"):
             continue
         path = unquote(re.sub(r"\\([^\w\s])", r"\1", path))
@@ -103,6 +99,7 @@ def _markdown_references(line, names, numbered, source_dir, indexed_paths, panel
         target = posixpath.normpath(posixpath.join(source_dir, path))
         present = target in indexed_paths
         if present or panel_anchors:
-            yield "relative-path", target, link.start(group), literal, (target,) if present else ()
+            obs = "relative-path", target, offset, literal, (target,) if present else ()
+            yield (*obs, definition) if definition else obs
     if end < len(line):
         yield from plain(end, len(line))

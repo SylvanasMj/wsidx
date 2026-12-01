@@ -210,7 +210,8 @@ def _ancestor_targets(targets):
     return ancestors
 
 
-def _cross_replies(tree, targets, command, limit, parser, dispatch, *, include_generation=False, graph_only=False):
+def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles, include_generation=False,
+                   graph_only=False):
     replies, snapshots = [], []
     ancestors = _ancestor_targets(targets)
     for panel in tree.walk():
@@ -223,7 +224,7 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, include_g
             continue
         by_token = defaultdict(list)
         for (owner, path), ancestor_path in related.items():
-            for key in set(target_keys(owner.path, path, ancestor_path)):
+            for key in set(target_keys(owner.path, path, ancestor_path, profiles.get(owner.id))):
                 by_token[key].append((owner.id, path))
         status, active = ready_panel(tree, panel)
         if active is None:
@@ -287,13 +288,14 @@ def _ask(tree, args, parser, dispatch):
         raise PanelRequestError("--compact 适用于 search 或 refs")
     routes, route_by = _routes(tree, args)
     replies, snapshots, targets = [], [], defaultdict(list)
+    profiles = {}
     issues = False
     for panel, query in routes:
         status, active = ready_panel(tree, panel)
         snapshots.append(status)
         if active is None:
             continue
-        index, _ = active
+        index, meta = active
         if compact:
             status["generation_id"] = generation_id_at(index)
         try:
@@ -310,6 +312,7 @@ def _ask(tree, args, parser, dispatch):
                 status["state"] = "query-error"
             issues |= code == 5
             if args.command in PATH_COMMANDS and not args.local:
+                profiles[panel.id] = meta.get("analysis_profile") or {}
                 for path in _resolved_targets(args.command, records):
                     targets[panel.id.casefold()].append((panel, path))
             replies.extend({"rec": "row", "section": "reply", "panel": panel.id, "record": row}
@@ -319,7 +322,8 @@ def _ask(tree, args, parser, dispatch):
         except INDEX_ERRORS as exc:
             status.update(state="query-error", message=str(exc))
 
-    cross, related = (_cross_replies(tree, targets, args.command, limit, parser, dispatch, graph_only=args.graph_only)
+    cross, related = (_cross_replies(tree, targets, args.command, limit, parser, dispatch, profiles=profiles,
+                                     graph_only=args.graph_only)
                       if targets and not compact else ([], []))
     failures = {status["state"] for status in snapshots + related if status["state"] != "ready"}
     failures.update(state for state, _ in tree.errors.values())
@@ -367,7 +371,7 @@ def _selected_evidence(record, item, occurrence):
         if occurrence > len(positions):
             raise PanelRequestError(f"索引未保存位置 {occurrence} 的原文，重建后可补齐")
         indexed = ((occurrence, positions[occurrence - 1]),)
-    fields = ("line", "snippet", "token_literal", "token_offset", "column")
+    fields = ("line", "snippet", "token_literal", "token_offset", "column", "definition")
     return {"rec": "row", "item": item, "path": record["path"], "form": record["form"],
             "count": record["count"], "occurrences_complete": record["occurrences_complete"],
             **reference_state(record),
@@ -452,7 +456,8 @@ def _expand(tree, args, parser, dispatch):
     if not present:
         raise PanelRequestError("该路径不在指定代际内，请使用首屏返回的完整相对路径")
     rows, related = _cross_replies(tree, {panel.id.casefold(): [(panel, path)]}, "refs",
-                                   args.limit, parser, dispatch, include_generation=True)
+                                   args.limit, parser, dispatch, include_generation=True,
+                                   profiles={panel.id: meta.get("analysis_profile") or {}})
     failures = {source["state"] for source in related if source["state"] != "ready"}
     failures.update(state for state, _ in tree.errors.values())
     emit({**header, "target": path, "related_panels": related, "partial": bool(failures),

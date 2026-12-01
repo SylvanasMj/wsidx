@@ -26,6 +26,13 @@ ENTRY_NAMES = {"__main__.py", "main.py", "main.go", "main.rs", "main.ts",
                "main.js", "index.js", "index.ts"}
 
 
+def _entry_name(path, paths):
+    name = path.rsplit("/", 1)[-1].lower()
+    return (name in ENTRY_NAMES
+            or (name.endswith((".cmd", ".bat")) and path[:-4] + ".py" in paths)
+            or (name.endswith(".py") and any(path[:-3] + ext in paths for ext in (".cmd", ".bat"))))
+
+
 def cmd_context(args):
     from wsidx_core.project_metadata import read_project_declarations
 
@@ -54,9 +61,7 @@ def cmd_context(args):
             role = "test-path"
         elif name in PROJECT_FILES or name.endswith((".sln", ".csproj")):
             role = "project-file"
-        elif (name in ENTRY_NAMES
-              or (name.endswith((".cmd", ".bat")) and path[:-4] + ".py" in paths)
-              or (name.endswith(".py") and any(path[:-3] + ext in paths for ext in (".cmd", ".bat")))):
+        elif _entry_name(path, paths):
             role = "entry-name"
         elif record["kind"] == "doc":
             role = "document"
@@ -210,8 +215,14 @@ def cmd_check(args):
     issues = {"invalid-path", "ambiguous-path", "missing", "syntax-error", "unreadable"}
     rows = inputs + neighbors
     issue_count = sum(row["state"] in issues for row in rows)
-    behavior, selection = (([], {"state": "not-requested"}) if args.graph_only else
-                           find_behavior_tests(root, records, contracts, args.limit))
+    behavior, selection = [], {"state": "not-requested"}
+    if not args.graph_only:
+        entries = {path: None for path in seeds if path.endswith((".py", ".pyw"))}
+        for path, (distance, edge, verified) in related.items():
+            if verified:
+                entries[path] = {"to": edge["to"], "line": edge.get("line"), "distance": distance}
+        behavior, selection = find_behavior_tests(root, records, contracts, args.limit, entries=entries,
+                                                 named_entry=not contracts and any(_entry_name(p, records) for p in entries))
     rows.extend(behavior)
     validation = None
     if args.run:

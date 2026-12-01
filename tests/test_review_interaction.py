@@ -64,6 +64,64 @@ class MaintainerInteraction(unittest.TestCase):
             _, rows, _ = run_cli(root, "check", "runner.py", "--graph-only")
             self.assertFalse(any(r.get("section") == "behavior-test" for r in rows))
 
+    def test_wrapped_cli_assertions_rank_above_a_shared_literal(self):
+        with make_workspace() as scratch:
+            root = Path(scratch)
+            (root / "logic.py").write_text('state = "parcel-ready"\n')
+            (root / "runner.py").write_text('from logic import state\nprint(state)\n')
+            helper = ('from subprocess import check_output as run\nfrom sys import executable as python\n'
+                      'def invoke():\n    return run([python, "-m", "runner"]).strip()\n')
+            (root / "test_a.py").write_text('def test_other():\n    assert today() == "parcel-ready"\n')
+            (root / "test_b.py").write_text(helper + 'def test_cli():\n    assert invoke() == "parcel-ready"\n')
+            (root / "test_c.py").write_text(helper + 'def test_cli():\n    assert (\n'
+                                             '        invoke() ==\n        "parcel-ready"\n    )\n')
+            for backend in ("jsonl", "sqlite"):
+                with self.subTest(backend=backend):
+                    self.assertEqual(0, run_cli(root, "project", "enable", "--storage", backend)[0])
+                    _, rows, _ = run_cli(root, "check", "logic.py")
+                    hits = [r for r in rows if r.get("section") == "behavior-test"]
+                    self.assertEqual(["test_b.py", "test_c.py"], [r["path"] for r in hits])
+                    wrapped, = hits[1]["assertions"]
+                    self.assertEqual((6, 8), (wrapped["line"], wrapped["literal_line"]))
+                    self.assertEqual({"path": "runner.py", "line": 4,
+                                      "indexed_import": {"to": "logic.py", "line": 1, "distance": 1}},
+                                     wrapped["launch"])
+                    weak, = [r for r in rows if r.get("section") == "behavior-literal"]
+                    self.assertEqual(("test_a.py", "shared-literal-only"), (weak["path"], weak["basis"]))
+                    _, limited, _ = run_cli(root, "check", "logic.py", "--limit", "1")
+                    self.assertEqual(["test_b.py"], [r["path"] for r in limited
+                                                    if r.get("section") == "behavior-test"])
+                    self.assertTrue(limited[0]["truncated"])
+
+    def test_no_cli_promotion_for_shadowed_names_or_another_entry(self):
+        from wsidx_core.behavior_tests import _evidence
+
+        for args, helper, tail in (
+            ('sys.executable, "-m", "others.runner"', "", ""),
+            ('sys.executable, "others/runner.py"', "", ""),
+            ('sys.executable, "-m", "runner"', "", ', env={}'),
+            ('sys.executable, "-m", "runner"', "    run_cli = lambda: True\n", ""),
+            ('sys.executable, "-m", "runner"', "    subprocess = other\n", ""),
+        ):
+            with self.subTest(args=args, helper=helper, tail=tail):
+                source = ('import subprocess, sys\ndef run_cli():\n'
+                          f'    return subprocess.run([{args}]{tail})\ndef test_result():\n'
+                          f'{helper}    assert run_cli() == "parcel-ready"\n')
+                evidence, launches = _evidence(source.encode(), {b"parcel-ready"}, {"runner.py": None},
+                                               {"runner.py": {}, "others/runner.py": {}})
+                self.assertFalse(launches, evidence)
+                self.assertEqual("parcel-ready", evidence[0]["literal"])
+
+    def test_no_test_reads_for_plain_module_without_a_contract_or_known_entry(self):
+        with make_workspace() as scratch:
+            root = Path(scratch)
+            (root / "models.py").write_text("value = 1\n")
+            (root / "test_nothing.py").write_text("assert True\n")
+            self.assertEqual(0, run_cli(root, "build")[0])
+            _, rows, _ = run_cli(root, "check", "models.py")
+            self.assertEqual(0, rows[0]["behavior_test_search"]["files_read"])
+
+
     @unittest.skipUnless(os.name == "nt", "Windows process cwd")
     def test_deep_validation_reads_writes_and_counts_a_report_at_project_root(self):
         from wsidx_core.filesystem_paths import long_path

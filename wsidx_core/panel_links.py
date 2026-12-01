@@ -12,7 +12,7 @@ JS_IMPORT_PREFIX = re.compile(r"""(?:\b(?:from|import)\s*|\b(?:import|require)\s
 PYTHON_IMPORT_FORMS = ("external-python-import", "external-python-dynamic-import")
 
 
-def target_keys(owner_path, path, ancestor_path=None):
+def target_keys(owner_path, path, ancestor_path=None, package_profile=None):
     """Yield keys for an explicit target. Ancestor lookups use qualified evidence."""
     physical = posixpath.normpath(posixpath.join(owner_path, path))
     if ancestor_path is None:
@@ -27,8 +27,15 @@ def target_keys(owner_path, path, ancestor_path=None):
 
     if suffix != ".py":
         return
+    profile = package_profile or {}
     relative = path if ancestor_path is None else posixpath.relpath(physical, ancestor_path)
-    for candidate in sorted({physical, relative, relative.removeprefix("src/")}):
+    candidates = {physical, physical.removeprefix("src/")}
+    if ancestor_path is not None or not profile.get("python_root_package"):
+        candidates.update((relative, relative.removeprefix("src/")))
+    for field in ("python_root_package", "python_namespace_package"):
+        if prefix := profile.get(field):
+            candidates.add(posixpath.join(prefix.replace(".", "/"), path))
+    for candidate in sorted(candidates):
         module = (candidate[:-len("/__init__.py")] if candidate.endswith("/__init__.py")
                   else candidate[:-len(".py")])
         parts = module.split("/")

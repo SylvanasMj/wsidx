@@ -6,7 +6,9 @@ from pathlib import Path
 from wsidx_core.filesystem_paths import display_path, long_path
 from wsidx_core.freshness import baseline_integrity
 from wsidx_core.generation_store import current_index_dir, has_manifest, read_generation, read_metadata
-from wsidx_core.panels import PanelConfigError, child_directory, indexed_boundaries, panel_id, read_mounts, within
+from wsidx_core.panels import (
+    PanelConfigError, child_directory, indexed_boundaries, panel_id, read_mounts, registered_workspace_path, within,
+)
 
 
 INDEX_ERRORS = (OSError, ValueError, AttributeError, KeyError, TypeError)
@@ -92,7 +94,7 @@ class PanelTree:
             pending.extend(child for _, child in reversed(list(self.children(panel))))
 
 
-def panel_snapshot(root, boundaries, generation=None):
+def panel_snapshot(root, boundaries, generation=None, *, mount_path=None):
     if generation is None:
         index = current_index_dir(root)
         if not has_manifest(index):
@@ -106,16 +108,21 @@ def panel_snapshot(root, boundaries, generation=None):
     if state == "ready" and generation is None:
         profile = meta.get("analysis_profile") or {}
         python = profile.get("modules", {}).get("python-imports", {})
-        if python.get("state") == "available" and python.get("revision", 0) < 4:
-            # Older package-root indexes can have valid files and no package imports.
-            # Pinned reads retain the published generation's original evidence.
+        if python.get("state") == "available":
             try:
-                from wsidx_core.python_imports import root_package
+                from wsidx_core.python_imports import namespace_prefix, package_profile
             except ModuleNotFoundError:
                 pass  # The optional analyzer is absent from this installation.
             else:
-                if root_package(long_path(root)):
-                    state = "scope-outdated"
+                saved = profile.get("python_namespace_package")
+                regular = profile.get("python_root_package")
+                if (python.get("revision", 0) < 5 or mount_path is None
+                        or namespace_prefix(mount_path, regular) != saved):
+                    # A subtree may also be queried as a standalone panel tree.
+                    # Check its actual owner before declaring the generation stale.
+                    expected = package_profile(long_path(root), registered_workspace_path(root))
+                    if regular != expected.get("python_root_package") or saved != expected.get("python_namespace_package"):
+                        state = "scope-outdated"
     return index, meta, state
 
 
@@ -126,7 +133,7 @@ def ready_panel(tree, panel, generation=None):
         status["state"], status["message"] = tree.errors[panel.id]
         return status, None
     try:
-        index, meta, state = panel_snapshot(tree.directory(panel), boundaries, generation)
+        index, meta, state = panel_snapshot(tree.directory(panel), boundaries, generation, mount_path=panel.path)
         integrity = baseline_integrity(meta)
     except FileNotFoundError as exc:
         state = "generation-unavailable" if generation is not None else "unreadable-index"

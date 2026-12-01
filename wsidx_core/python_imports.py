@@ -9,7 +9,7 @@ from collections import defaultdict
 from importlib.util import resolve_name
 
 
-REVISION = 4
+REVISION = 5
 FROM_MODULE = re.compile(r"from[ \t]+([.\w]+)")
 IMPORT_NAME = re.compile(r"[\w.]+")
 
@@ -24,6 +24,24 @@ def root_package(root):
         names.append(name)
         root = parent
     return ".".join(reversed(names))
+
+
+def namespace_prefix(registered_path, regular):
+    """A mounted target can also be reached from the workspace or its src root."""
+    if registered_path and registered_path != "src":
+        parts = registered_path.removeprefix("src/").split("/")
+        prefix = ".".join(parts)
+        if all(part.isidentifier() for part in parts) and prefix != regular:
+            return prefix
+    return None
+
+
+def package_profile(root, registered_path):
+    regular = root_package(root)
+    profile = {"python_root_package": regular} if regular else {}
+    if prefix := namespace_prefix(registered_path, regular):
+        profile["python_namespace_package"] = prefix
+    return profile
 
 
 def _module_candidates(roots, dotted_name, files):
@@ -214,7 +232,7 @@ def _literal_module_import(call):
     return literal, target
 
 
-def read_imports(text, path, files, is_passive_initializer, panel_anchors=False, root_package=""):
+def read_imports(text, path, files, is_passive_initializer, panel_anchors=False, root_package="", namespace_package=""):
     """Return line-based evidence and an optional parse error."""
     if "import" not in text:
         return {}, None
@@ -230,15 +248,19 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False,
     lines = text.split("\n")
     result = defaultdict(list)
 
+    prefixes = tuple(name for name in (root_package, namespace_package) if name)
+
     def package_paths(module):
-        if module == root_package and "__init__.py" in files:
-            return ("__init__.py",)
-        if module.startswith(root_package + "."):
-            return _module_candidates(("",), module[len(root_package) + 1:], files)
-        return ()
+        result = set()
+        for prefix in prefixes:
+            if module == prefix and "__init__.py" in files:
+                result.add("__init__.py")
+            elif module.startswith(prefix + "."):
+                result.update(_module_candidates(("",), module[len(prefix) + 1:], files))
+        return tuple(sorted(result))
 
     def absolute_paths(module):
-        if not root_package:
+        if not prefixes:
             return _module_candidates(absolute_roots, module, files)
         local = package_paths(module)
         if absolute_roots:  # Explicit sys.path additions can supply another candidate.
@@ -277,8 +299,8 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False,
             if not node.level:
                 paths_for = absolute_paths
                 external = node.module
-            elif root_package:
-                package = ".".join((root_package, *directory_parts))
+            elif prefixes:
+                package = ".".join((namespace_package or root_package, *directory_parts))
                 try:
                     parent = resolve_name("." * node.level, package)
                 except (ValueError, ImportError):
@@ -295,10 +317,15 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False,
             if node.module:
                 paths = paths_for(node.module)
                 add(node, paths, FROM_MODULE, 1, external)
-                if external and not paths:
+                if not paths:
+                    # A namespace package may have importable children but no
+                    # __init__.py record of its own.
                     for alias in node.names:
                         if alias.name != "*":
-                            add(alias, (), IMPORT_NAME, external=f"{external}.{alias.name}")
+                            qualified = f"{node.module}.{alias.name}"
+                            add(alias, paths_for(qualified), IMPORT_NAME,
+                                external=f"{external}.{alias.name}" if external else None)
+                    continue
                 if (len(paths) != 1 or posixpath.basename(paths[0]) != "__init__.py"
                         or not is_passive_initializer(paths[0])):
                     continue

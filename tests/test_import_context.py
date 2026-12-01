@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from test_correctness_milestone import current_index_dir, make_workspace, run_cli
 from wsidx_core import python_imports
-from wsidx_core.generation_store import generation_id_at
+from wsidx_core.generation_store import current_index_dir as active_index
+from wsidx_core.generation_store import generation_id_at, index_read_scope
 from wsidx_core.panel_access import panel_snapshot
 
 
@@ -112,3 +113,70 @@ class ImportContextTests(unittest.TestCase):
         self.assertEqual("client.py", row["path"])
         self.call(self.package, "--disable-module", "python-imports", "panel", "maintain")
         self.assertEqual("ready", panel_snapshot(self.package, [])[2])
+
+    def test_namespace_panel_mount_unmount_and_incremental_from_import(self):
+        for backend in ("sqlite", "jsonl"):
+            with self.subTest(storage=backend), make_workspace() as temp:
+                root = Path(temp)
+                package = root / "src/beacon"
+                package.mkdir(parents=True)
+                (package / "caller.py").write_text("from beacon import flag\n", encoding="utf-8")
+                (package / "other.py").write_text("import unrelated.beacon.flag\n", encoding="utf-8")
+                self.call(package, "project", "enable", "--storage", backend)
+                with index_read_scope():
+                    old = generation_id_at(active_index(package))
+                self.call(root, "panel", "register", "library", "src/beacon")
+                code, rows, _ = run_cli(root, "panel", "ask", "refs", "library:caller.py", "--brief")
+                self.assertEqual((2, "scope-outdated"), (code, rows[0]["routes"][0]["state"]))
+                with index_read_scope():
+                    self.assertEqual("ready", panel_snapshot(package, [], old)[2])
+                self.call(package, "project", "update", "--reconcile")
+                (package / "flag.py").touch()
+                audit = self.call(package, "project", "update", "flag.py")[0]["audit"]
+                self.assertIn("caller.py", audit["analyzed_sources"])
+                self.assertNotIn("other.py", audit["analyzed_sources"])
+                _, row = self.call(package, "refs", "flag.py")
+                self.assertEqual(("caller.py", 1, "verified"), (row["path"], row["line"], row["verification_state"]))
+                self.call(root, "panel", "unregister", "library")
+                with index_read_scope():
+                    self.assertEqual("scope-outdated", panel_snapshot(package, [])[2])
+                self.call(package, "project", "update", "--reconcile")
+                self.assertEqual(1, len(self.call(package, "refs", "flag.py")))
+
+    def test_namespace_prefix_requires_a_mount_and_preserves_ambiguity(self):
+        package = self.root / "lantern"
+        package.mkdir()
+        (package / "caller.py").write_text("import lantern.flag\n", encoding="utf-8")
+        (package / "flag.py").write_text("VALUE = 1\n", encoding="utf-8")
+        self.call(package, "build")
+        self.assertEqual(1, len(self.call(package, "refs", "flag.py")))
+        self.call(self.root, "panel", "register", "library", "lantern")
+        (package / "lantern").mkdir()
+        (package / "lantern/flag.py").write_text("VALUE = 2\n", encoding="utf-8")
+        self.call(package, "panel", "maintain")
+        for filename in ("flag.py", "lantern/flag.py"):
+            _, row = self.call(package, "refs", filename)
+            self.assertEqual(("caller.py", "candidate", 2),
+                             (row["path"], row["verification_state"], row["candidates"]))
+
+    def test_package_cross_anchors_match_qualified_name_only(self):
+        files = {
+            "src/lamp/__init__.py": "",
+            "src/lamp/tools/flags.py": "VALUE = 1\n",
+            "qa/right.py": "from lamp.tools.flags import VALUE\n",
+            "qa/foreign.py": "from other.tools.flags import VALUE\nfrom tools.flags import VALUE\n",
+            "spare/ignored.py": "from lamp.tools.flags import VALUE\n",
+        }
+        for relative, data in files.items():
+            path = self.root / relative
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(data, encoding="utf-8")
+        for name, directory, deps in (("api", "src/lamp", ()), ("tests", "qa", ("--depends-on", "api")),
+                                      ("spare", "spare", ())):
+            self.call(self.root, "panel", "register", name, directory, *deps)
+        for path in (self.root, self.root/"src/lamp", self.root/"qa", self.root/"spare"):
+            self.call(path, "panel", "maintain")
+        _, *rows = self.call(self.root, "panel", "ask", "refs", "api:tools/flags.py")
+        found = [(r["record"]["from"], r["record"]["line"], r["record"]["verification_state"])
+                 for r in rows if r.get("section") == "cross-candidate"]
+        self.assertEqual([("right.py", 1, "candidate")], found)

@@ -208,6 +208,8 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
                   "producer": e.get("producer"),
                   **({"source_reader": e["source_reader"]} if e.get("source_reader") else {})}
             if show_occurrences:
+                if "definition" in e:
+                    row["definition"] = e["definition"]
                 additional = e.get("additional_occurrences", [])
                 row["occurrences_complete"] = 1 + len(additional) == e["count"]
                 if additional:
