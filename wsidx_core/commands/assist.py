@@ -8,6 +8,7 @@ from pathlib import Path
 from wsidx_core.content_profile import node_type_of
 from wsidx_core.edge_access import EDGE_FILE, IncomingEdgeIndex, scan_edges
 from wsidx_core.generation_store import close_index_reads, is_sqlite_index
+from wsidx_core.freshness import brief_status
 from wsidx_core.graph import related_paths, verified_python_import
 from wsidx_core.lookup import resolve_candidates
 from wsidx_core.project_sources import live_check
@@ -53,13 +54,28 @@ def cmd_context(args):
             role = "test-path"
         elif name in PROJECT_FILES or name.endswith((".sln", ".csproj")):
             role = "project-file"
-        elif name in ENTRY_NAMES or (name.endswith((".cmd", ".bat")) and path[:-4] + ".py" in paths):
+        elif (name in ENTRY_NAMES
+              or (name.endswith((".cmd", ".bat")) and path[:-4] + ".py" in paths)
+              or (name.endswith(".py") and any(path[:-3] + ext in paths for ext in (".cmd", ".bat")))):
             role = "entry-name"
         elif record["kind"] == "doc":
             role = "document"
         else:
             continue
         groups[role].append(record)
+
+    if getattr(args, "brief", False):
+        # Keep each kind of orientation clue visible even when tests dominate the tree.
+        sections = {}
+        for role in ("entry-name", "test-path", "project-file"):
+            paths_for_role = groups[role]
+            top = nsmallest(min(args.limit, 3), (row["path"] for row in paths_for_role),
+                            key=lambda path: (path.count("/"), path))
+            sections[role] = {"paths": top, "known": len(paths_for_role)}
+        summary = cover(meta, "context", ["manifest:path", "manifest:kind"], 0, man=probe_manifest)
+        emit({"rec": "meta", "format": "brief", "files_indexed": len(manifest), "overview": sections,
+              **brief_status(summary)})
+        return 0
 
     sections = [{"section": "directory", "known": len(directories)}]
     rows = [{"rec": "row", "section": "directory", "path": name, "files": count}
@@ -162,6 +178,12 @@ def cmd_check(args):
     root = Path(meta.root).resolve()
     records = {record["path"]: record for record in manifest}
     seeds = {}
+    from wsidx_core.behavior_tests import find_behavior_tests, labels
+    contracts = set()
+
+    def collect_contract(data):
+        contracts.update(labels(data))
+
     inputs = []
     for given in args.paths:
         resolution = _resolve_input(root, manifest, records, given)
@@ -169,7 +191,8 @@ def cmd_check(args):
         if path is None:
             inputs.append({"rec": "row", "section": "target", **resolution})
         elif path not in seeds:
-            outcome = live_check(root, path, records.get(path))
+            outcome = live_check(root, path, records.get(path),
+                                 collect_contract=None if args.graph_only else collect_contract)
             seeds[path] = outcome
             inputs.append({"rec": "row", "section": "target", "path": path, **outcome})
 
@@ -187,6 +210,9 @@ def cmd_check(args):
     issues = {"invalid-path", "ambiguous-path", "missing", "syntax-error", "unreadable"}
     rows = inputs + neighbors
     issue_count = sum(row["state"] in issues for row in rows)
+    behavior, selection = (([], {"state": "not-requested"}) if args.graph_only else
+                           find_behavior_tests(root, records, contracts, args.limit))
+    rows.extend(behavior)
     validation = None
     if args.run:
         from wsidx_core.validation import run_validation
@@ -204,8 +230,9 @@ def cmd_check(args):
                    "test_execution": validation["test_evidence"]["state"] if validation else "not-requested",
                    "related_tests_known": sum(node_type_of(path)[0] == "test" for path in related),
                    "graph_basis": "indexed-generation",
+                   "behavior_test_search": selection, "test_selection": "first-pass",
                    "graph_access": graph_access,
-               }, total=len(inputs) + len(related) + (validation is not None), man=manifest))
+               }, total=len(inputs) + len(related) + selection.get("known", 0) + (validation is not None), man=manifest))
     for row in rows:
         emit(row)
     return 5 if issue_count else 0

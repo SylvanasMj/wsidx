@@ -21,7 +21,7 @@ from wsidx_core.generation_store import (
 from wsidx_core.graph import (
     RESOLVED_PATH_EVIDENCE, edge_type_of, evidence_class_of, name_maps_of, relation_counts, scope_distance, score_relations,
 )
-from wsidx_core.references import REVISION as REFERENCE_REVISION, references_at
+from wsidx_core.references import MARKDOWN_EXTENSIONS, REVISION as REFERENCE_REVISION, references_at
 from wsidx_core.report import emit, note
 from wsidx_core.text_reader import read_text
 from wsidx_core.workspace_scan import SKIP_DIRS, load_ignore, walk
@@ -30,12 +30,17 @@ from wsidx_core.workspace_scan import SKIP_DIRS, load_ignore, walk
 SNIPPET_PAD = 60
 PANEL_ANCHOR_REVISION = 2
 
-def analysis_profile(content_cap_mb, modules, boundaries=(), panel_anchors=False):
+def analysis_profile(content_cap_mb, modules, boundaries=(), panel_anchors=False, *, root=None):
     profile = {
         "reference_revision": REFERENCE_REVISION,
         "content_cap_mb": content_cap_mb,
         "modules": modules.states,
     }
+    python = modules.enabled.get("python-imports")
+    if root is not None and python:
+        package = python.root_package(workspace_path(root))
+        if package:
+            profile["python_root_package"] = package
     if boundaries:
         profile["panel_boundaries"] = list(boundaries)
     if boundaries or panel_anchors:
@@ -189,8 +194,9 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
     cap = int(content_cap_mb * 1024 * 1024)
     python_analyzer = modules.enabled.get("python-imports")
     panel_anchors = bool(boundaries or panel_anchors)
-    profile = analysis_profile(content_cap_mb, modules, boundaries, panel_anchors)
-    extract_references = partial(references_at, panel_anchors=True) if panel_anchors else references_at
+    plain_references = partial(references_at, panel_anchors=True) if panel_anchors else references_at
+    markdown_references = partial(references_at, panel_anchors=panel_anchors, markdown=True)
+    profile = analysis_profile(content_cap_mb, modules, boundaries, panel_anchors, root=root)
 
     t0 = time.time()
     scan = workspace_scan if workspace_scan is not None else scan_workspace(root, patterns, boundaries)
@@ -291,7 +297,8 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
         if python_analyzer and r["ext"] == ".py":
             txt = txt.replace("\r\n", "\n").replace("\r", "\n")
             imports, error = python_analyzer.read_imports(
-                txt, rel, paths, initializer, panel_anchors=panel_anchors)
+                txt, rel, paths, initializer, panel_anchors=panel_anchors,
+                root_package=profile.get("python_root_package", ""))
             r.pop("python_import_error", None)
             if error:
                 r["python_import_error"] = error
@@ -301,6 +308,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
         else:
             lines = txt.splitlines()
         source_dir = posixpath.dirname(rel)
+        extract_references = markdown_references if r["ext"] in MARKDOWN_EXTENSIONS else plain_references
         for lineno, line in enumerate(lines, 1):
             tokens = chain(extract_references(line, names, numbers, source_dir, paths),
                            imports.get(lineno, ()))
@@ -370,7 +378,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
         ext_capped |= totals["external_anchors"] > EXTERNAL_CAP
     else:
         indegree = Counter(edge["to"] for edge in edges.values())
-        score_relations(edges.values(), {row["path"]: row.get("sha1") for row in manifest}, indegree.__getitem__)
+        score_relations(edges.values(), {row["path"]: row.get("fingerprint") for row in manifest}, indegree.__getitem__)
         elist = sorted(edges.values(), key=lambda edge: (edge["to"], edge["from"], edge["form"]))
         xlist = sorted(externals.values(), key=lambda row: (row["from"], row["form"], row["token"]))
         totals = {**relation_counts(elist), "edges": len(elist), "external_anchors": len(xlist)}
@@ -453,8 +461,8 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
             "invalid": "已被证伪（预留，本期不产出）",
         },
         "coverage": {
-            "forms": ["filename-token", "K-number-token", "quoted-relative-path"]
-                     + (["python-import"] if python_analyzer else []),
+            "forms": ["filename-token", "K-number-token", "quoted-relative-path", "markdown-inline-link"]
+                     + (["python-import", "python-dynamic-import"] if python_analyzer else []),
             **analysis_coverage,
             **({"panel_boundaries": boundaries} if boundaries else {}),
             # ★ 覆盖率是一等事实（2026-09-27 加，大型工作区实测暴露）

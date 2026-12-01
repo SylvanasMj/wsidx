@@ -168,7 +168,7 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
                      "**永远不会出现在任何结果里** ✗✓" % (len(_mf), _mf))
         emit(cover(meta, "refs", forms, len(inb), _extra,
                    total=shown_total, man=man))
-        if shown_total > len(inb):
+        if shown_total > len(inb) and not getattr(args, "_selected_item", False):
             note("★ 结果【不完整】：%s 共有 %d 个引用者，只显示 %d 个 ⇒ 加 --limit %d"
                  % (q, shown_total, len(inb), shown_total))
         show_occurrences = getattr(args, "occurrences", False)

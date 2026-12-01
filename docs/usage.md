@@ -1,6 +1,6 @@
 # wsidx 使用手册
 
-发布版本 `1ffccb9e`。本版精炼面板与存储模块边界，支持 SQLite 局部维护时复用已核验的记录，并提供可选的 MCP 自适应查询缓存。
+本手册随源码更新。在克隆目录运行 `git rev-parse HEAD` 可查当前提交。基准页的提交号或运行包编号对应各自的测量样本。
 
 `wsidx` 为指定工作区建立索引，可查询文件、正文、引用和改动影响。`context` 给出项目入口线索、配置和测试路径，`check` 检查当前文件，并可运行调用方指定的验证命令。
 
@@ -24,13 +24,19 @@
 
 也可以调用 `python wsidx.py --root <目标目录> <命令>`。Windows 启动器支持用 `WSIDX_PYTHON` 指定解释器。
 
-Windows 本地工作区的深目录可以沿用普通的 `--root` 路径写法，适用于建库、局部更新、索引查询及 MCP 字面搜索。`check --run` 启动外部验证程序时仍受 Windows 的进程工作目录限制。
+Windows 本地工作区的深目录可以沿用普通的 `--root` 路径写法。若 Windows 拒绝以深目录启动 `check --run`，工具会尝试通过临时目录联接进入同一个项目，核对目录身份后执行原命令。结果中的 `cwd_mode=windows-junction` 表示子进程看到的是短别名。相对路径指向实际项目。卷须支持目录联接，验证程序本身也要支持它使用的路径。
 
 索引位于目标工作区的 `.wsidx/`。已有的单文件版索引可以继续查询。在目标工作区执行 `ensure --rebuild` 可按当前版本更新索引。`check` 的关联文件以现有索引为依据，`--run` 接受外部验证程序及其参数。
 
 同一目录的 `build`、`ensure --rebuild`、`panel maintain` 和项目索引更新共用写入锁。已有写入时，另一个写入请求会报告忙碌。查询仍可读取已发布的代际。
 
 `context` 会读取展示的 `package.json` 和 `pyproject.toml` 中声明的入口和脚本。TOML 提取使用 Python 3.11 及以上自带的解析器。`check` 按需读取入边。验证命令能生成 JUnit XML 时，可在 `--run` 前指定 `--junit-report <路径>` 来核验本次测试执行。
+
+首次接手可用 `panel ask context --to .`。省略任务词时默认列出入口、测试和配置，每类最多三条并给出总数。加 `--full` 查看完整目录和声明，覆盖与时效可按代际展开 `audit`。精确查询时，裸文件名查各面板，带目录的路径按归属路由，`--to` 可限定范围。
+
+`check` 还会为 Python 源码中的带连字符字面量查找写出相同字面量的 Python 测试断言。结果列出测试路径、断言行和命中的值，标记为候选。这项核对最多读取 64 份索引内测试、合计 1 MiB，单文件上限 128 KiB。实际读取量、略过数及命中数见 `behavior_test_search`。变量拼装、多行断言和其他语言的行为测试仍需另外核查。只走原有关系图用 `--graph-only`。所有推荐仅用于选择第一批测试。
+
+Markdown 单行内联相对文件链接按来源目录解析，证据保留原文和片段名。标题是否存在需另查。Python 模块的显式导入和可识别的字面量动态导入有不同的关系类型。变量决定的运行时目标需结合源码和测试确认。从旧索引升级，在对应项目执行 `project update --reconcile`，普通索引执行 `panel maintain`，使已有文件也按新规则解析。
 
 ## 总面板和子面板
 
@@ -89,11 +95,13 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 & $entry --root $project panel expand refs '后端/登录:config.py' --generation $generation --item 5 --occurrence 2
 ```
 
-`--item` 选定一条关系。省略 `--occurrence` 会交付该关系的全部已存原文。简报仅在存在截断、歧义、时效异常或不完整覆盖时带上相应标记。引用中的 `verification_state` 省略时表示 `verified`。`cross_panel=deferred` 提示可另取跨面板候选。查询失败会返回完整的状态和错误信息。完整审计仍由 `panel expand audit` 读取。
+`--item` 选定一条关系。省略 `--occurrence` 会交付该关系全部已存的出现位置及片段。也可把唯一目标的 refs 简报通过管道传给 `panel expand refs - --item 1 --occurrence 1`。该次展开交付索引中的原文片段。需要完整一行时按返回的路径与行号打开源码。查单项时列表中其他关系的数量仍可见。`new_paths=not-checked` 表示本次抽查范围是已有清单；需要确认新增时运行 `stale` 或上报已知变更。引用中的 `verification_state` 省略时表示 `verified`。`cross_panel=deferred` 提示可另取跨面板候选。完整审计由 `panel expand audit` 读取。
 
 `panel expand refs` 和 `refs --occurrences` 返回同一关系的首条原文及 `additional_occurrences`。`count` 仍按出现次数计数，查询的 `--limit` 按关系条数计数。只有计数的旧记录会报告 `occurrences_complete=false`，用新版建库后可补齐原文。Python 导入分析可还原 `sys.path.insert(0, str(Path(__file__).resolve().parents[n]))` 这种脚本内声明的路径，候选目标仍来自当前索引的文件范围。
 
 使用 JSONL 时，每代完整索引先写入独立目录，完成后切换 `CURRENT.json`。已开始的查询可以继续读取原来的一代，简明首屏也可按原代际展开。每代保存文件清单、关系和查找数据，项目源文件留在原处。历史代际保留在 `.wsidx/generations/`，因此多次发布会增加占用。
+
+看到 `relation_rules.state=rebuild-for-current-rules` 时，此次证据来自旧解析规则。更新当前项目基线后再做迁移决策。在 Windows PowerShell 5.1 中传递含中文路径的简报时，可先设置 `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`，让管道两端都使用 UTF-8。
 
 
 ### 可选的只读 MCP 插件
@@ -117,7 +125,7 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 }
 ```
 
-- `workspace_overview()` 列出面板。给出 `panel` 可看该面板的目录和项目入口，`.` 表示根面板。
+- `workspace_overview()` 列出面板。给出 `panel` 默认看简明入口、测试和配置，`.` 表示根面板。传 `format="full"` 可看目录、完整区段和诊断。
 - `find_file(path)` 精确查文件。裸文件名查已登记的整棵树，可用 `panel` 限定面板。相对路径按目录归属路由。`format="brief"` 返回简报。
 - `find_references(target)` 返回简明入边，优先用 `面板ID:相对路径` 指定目标。`format="brief"` 为每条引用给出展开编号。
 - `expand_evidence(target, generation, view)` 用首屏的 `routes[].generation_id` 展开。`refs` 看原文，可传 `item` 和 `occurrence` 精确到一处。`cross` 看跨面板候选，`audit` 看索引覆盖和时效。`audit` 的目标用面板 ID。
@@ -142,6 +150,8 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 `workspace_workflow(query="src/pricing.py", include="impact")` 先发一条含路径的 MCP 进度，再在同一次调用的 `supplement` 中返回一、二跳位置、有变化的现场检查状态等。跨面板线索会标成 `candidate`。关系索引过期、缺目标或查询中途换代时，`supplement.state` 指明问题，`primary` 仍可用。支持 MCP 进度的客户端可以提前显示路径。
 
 已经知道要检查哪条链时，用 `workspace_workflow(path="src/pricing.py", include="impact", via="src/checkout.py")`。`via` 是同一面板内直接引用目标的路径，查询只沿这条直接引用继续向外查一层，跨面板证据可另行展开。`graph_access` 给出参与计算的目标和关系数。结果的 `item` 与同代普通引用查询共用编号。
+
+`first_hop` 标出该代索引是否确认这次静态导入。第一跳未确认时核对该文件的导入，已确认时可看证据行和面板内已知的第二跳数量。寻找其他面板的测试时，按 `cross_from_first_hops` 给出的目标和参数调用 `expand_evidence`，可选 `format="brief"`。返回的跨面板候选附来源面板与行号；测试是否实际执行到目标函数还需查断言或运行验证。
 
 对当前不显示 MCP 进度的 Codex，可以把同一已知路径的纯定位调用和需要的补充调用放进一个并行批次。两个结果分别完成，在原任务中使用。查询复用已发布索引，项目实时更新可单独开启。
 

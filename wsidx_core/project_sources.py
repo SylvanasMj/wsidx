@@ -120,7 +120,7 @@ class ProjectSources:
         return observation
 
 
-def live_check(root, path, record):
+def live_check(root, path, record, *, collect_contract=None):
     root = Path(long_path(root))
     file = root / path
     try:
@@ -145,6 +145,8 @@ def live_check(root, path, record):
             json.loads(data)
         else:
             compile(data, path, "exec", dont_inherit=True)
+            if collect_contract is not None:
+                collect_contract(data)
     except (SyntaxError, ValueError, RecursionError) as exc:
         return {"state": "syntax-error", "index_state": indexed_state,
                 "line": getattr(exc, "lineno", None),

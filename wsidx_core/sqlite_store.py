@@ -295,12 +295,12 @@ class Snapshot:
             if self._has_json:
                 query = f'''SELECT {_RANK_FIELDS} FROM edges WHERE "to"=? AND
                            ((? AND {_RESOLUTION}='ambiguous') OR
-                            (? AND {_RESOLUTION}!='unique' AND {_NEAREST}))'''
+                            (? AND {_RESOLUTION}!='unique'))'''
                 yield from (EdgeDecision(*row) for row in self._query_rows(query, (target, degree, fingerprint)))
             else:
                 for edge in self.edges(target):
                     if ((degree and edge["resolution"] == "ambiguous")
-                            or (fingerprint and edge["resolution"] != "unique" and edge["nearest"])):
+                            or (fingerprint and edge["resolution"] != "unique")):
                         yield EdgeDecision.from_edge(edge)
 
     def group_decisions(self, groups, *, winners_only=False):

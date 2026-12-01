@@ -526,6 +526,7 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
 
     context = sub.add_parser("context", help="查看项目主要目录、入口线索、配置和测试")
     context.add_argument("--task", help="为要处理的任务返回可继续调用的查询参数")
+    context.add_argument("--brief", action="store_true", help="首先查看入口、测试及配置，每类最多三项")
     context.add_argument("--limit", type=int, default=10, help="每个区段最多显示多少条")
 
     check = sub.add_parser("check", help="查看改动波及的调用方和测试，检查当前文件")
@@ -533,6 +534,7 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     check.add_argument("--depth", type=int, default=2, help="沿已解析的 Python 导入回查几跳")
     check.add_argument("--limit", type=int, default=50, help="最多列出和检查多少个关联文件")
     check.add_argument("--test-timeout", type=float, default=120, help="指定的验证命令可运行的秒数")
+    check.add_argument("--graph-only", action="store_true", help="仅按索引关系选测，省略断言字面量的有界搜索")
     check.add_argument("--junit-report", help="验证命令本次生成的 JUnit XML 路径，需要有已执行的测试")
     check.add_argument("--run", nargs=argparse.REMAINDER,
                        help="显式传入验证程序和参数；放在其他参数之后")

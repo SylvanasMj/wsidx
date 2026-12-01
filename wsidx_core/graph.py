@@ -16,7 +16,7 @@ EDGE_TYPE_BY_EVIDENCE = {
     "A-import": "dependency",
     # 其余全部 B-* / C-bare ⇒ reference（见 edge_type_of 的默认分支）
 }
-RESOLVED_PATH_EVIDENCE = {"python-import": "A-import", "relative-path": "B-path"}
+RESOLVED_PATH_EVIDENCE = {"python-import": "A-import", "python-dynamic-import": "A-import", "relative-path": "B-path"}
 
 
 def winning_degree(degrees):
@@ -33,9 +33,11 @@ def score_relations(edges, fingerprints, indegree):
         distance = min(edge["scope_distance"] for edge in group)
         near = [edge for edge in group if edge["scope_distance"] == distance]
         best_degree = None
-        if len(group) == 1:
+        complete = len(group) == group[0]["candidates"]
+        if complete and len(group) == 1:
             resolution = "unique"
-        elif len({fingerprints.get(edge["to"]) or "\x00path:" + edge["to"] for edge in near}) == 1:
+        elif (complete and (digest := fingerprints.get(group[0]["to"]))
+              and all(fingerprints.get(edge["to"]) == digest for edge in group[1:])):
             resolution = "content-identical"
         else:
             resolution = "ambiguous"

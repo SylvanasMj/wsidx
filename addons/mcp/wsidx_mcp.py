@@ -11,6 +11,28 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 
+def _brief_cross(target, generation, records, limit):
+    header = records[0]
+    sources = header["related_panels"]
+    directories = {panel["panel"]: panel["path"] for panel in sources}
+    locations = []
+    for entry in records[1:]:
+        if entry.get("section") != "cross-candidate":
+            continue
+        row = entry["record"]
+        panel = entry["panel"]
+        path = (Path(directories[panel]) / row["from"]).as_posix()
+        locations.append({"target": f"{panel}:{row['from']}", "path": path, "line": row.get("line"),
+                          "match": row["match"], "verification_state": row["verification_state"]})
+    return {"target": target, "generation": generation, "partial": header["partial"],
+            "sources": [{**{key: panel[key] for key in ("panel", "generation_id", "freshness", "state") if key in panel},
+                         **{key: panel[key] for key in ("external_anchors_capped", "truncated") if panel.get(key)},
+                         **({"baseline_integrity": panel["baseline_integrity"]}
+                            if panel.get("baseline_integrity") != "complete" else {})} for panel in sources],
+            "locations": locations[:limit],
+            "truncated": len(locations) > limit or any(panel.get("truncated") for panel in sources)}
+
+
 def build_server(root: Path, query_cache=None):
     from mcp import types
     from mcp.server.mcpserver import Context, MCPServer
@@ -58,7 +80,9 @@ def build_server(root: Path, query_cache=None):
             "Use the route's target and generation_id to expand that item and optionally one occurrence. "
             "Use workspace_workflow for live paths, indexed basenames or literal matches. Keep include='none' for "
             "location-only requests. Use 'references' or 'impact' for supplemental locations. For one known first-hop "
-            "branch, pass its panel-relative path as via with include='impact'. When a caller needs "
+            "branch, pass its panel-relative path as via with include='impact'. first_hop explains where a branch "
+            "stopped. To find downstream tests in other panels, follow cross_from_first_hops: call expand_evidence "
+            "with its arguments and each selected target. These locations remain candidates. When a caller needs "
             "the first result early and the client does not display MCP progress, start the location-only and "
             "supplemental calls in one parallel batch for an already selected file. Use Git and the project's own "
             "test runner to verify changes. Expand only the requested original evidence."
@@ -91,11 +115,12 @@ def build_server(root: Path, query_cache=None):
         return respond({"exit_code": 0, "cache": cache.status()})
 
     @server.tool(annotations=read_only)
-    def workspace_overview(panel: text | None = None, limit: PositiveInt = 10) -> types.CallToolResult:
-        """List panels, or show one panel's directories, entries, project files and tests. Use "." for the root."""
+    def workspace_overview(panel: text | None = None, limit: PositiveInt = 10,
+                           format: Literal["brief", "full"] = "brief") -> types.CallToolResult:
+        """List panels or see a panel's entries, tests and config. Use "." for root, full for all sections."""
         if panel is None:
             return query("list")
-        return query("ask", "context", f"--to={panel}", f"--limit={limit}")
+        return query("ask", "context", f"--to={panel}", f"--limit={limit}", f"--{format}")
 
     @server.tool(annotations=read_only)
     def find_file(
@@ -114,21 +139,27 @@ def build_server(root: Path, query_cache=None):
     def find_references(
         target: text, limit: PositiveInt = 10, format: Literal["compact", "brief"] = "compact",
     ) -> types.CallToolResult:
-        """Find incoming references to a workspace path or panel:path. Use brief for locations with expansion item numbers."""
+        """Find direct incoming references. Use brief for locations and item numbers. Use workspace_workflow with impact to trace importers to tests."""
         return query("ask", f"--{format}", f"--limit={limit}", "--", "refs", target)
 
     @server.tool(annotations=read_only)
     def expand_evidence(
         target: text, generation: text, view: Literal["refs", "cross", "audit"] = "refs",
         limit: PositiveInt = 50, item: PositiveInt | None = None, occurrence: PositiveInt | None = None,
+        format: Literal["full", "brief"] = "full",
     ) -> types.CallToolResult:
-        """Expand a view at the returned generation. For refs, select an item and optionally one occurrence (both 1-based)."""
+        """Expand a generation-pinned view. Cross with brief returns candidate file locations. For refs, item and occurrence are 1-based."""
+        if format == "brief" and view != "cross":
+            return respond({"exit_code": 2, "message": "brief 适用于跨面板候选位置，请选 view='cross'"})
         args = ["expand", f"--generation={generation}", f"--limit={limit}"]
         if item is not None:
             args.append(f"--item={item}")
         if occurrence is not None:
             args.append(f"--occurrence={occurrence}")
-        return query(*args, "--", view, target)
+        code, records = run_panel(*args, "--", view, target)
+        if format == "brief" and code == 0:
+            return respond({"exit_code": code, **_brief_cross(target, generation, records, limit)})
+        return respond({"exit_code": code, "records": records})
 
     @server.tool(annotations=read_only)
     async def workspace_workflow(
@@ -136,7 +167,7 @@ def build_server(root: Path, query_cache=None):
         include: Literal["none", "references", "impact"] = "none", limit: PositiveInt = 10,
         path: text | None = None, via: text | None = None,
     ) -> types.CallToolResult:
-        """Locate a file with query or path, or locate literal text with query. For two-hop impact, via selects one first-hop path."""
+        """Locate a file or literal. For impact, via selects a panel-relative first hop. Follow cross_from_first_hops to check other panels for candidate tests."""
         errors = (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)
         try:
             if path is not None and (search != "path" or (query is not None and query != path)):

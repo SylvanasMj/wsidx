@@ -4,7 +4,7 @@ import os
 from functools import partial
 from heapq import nlargest
 
-from wsidx_core.contracts import STALE_PROBE_N
+from wsidx_core.contracts import REFERENCE_REVISION, STALE_PROBE_N
 from wsidx_core.execution import DEFAULT_EXECUTION, ordered_batches
 from wsidx_core.generation_store import current_index_dir, has_manifest, is_sqlite_index, read_manifest
 from wsidx_core.file_fingerprint import file_record_state
@@ -32,6 +32,38 @@ def project_baseline_usable(meta):
     if "inventory_complete" in coverage:
         return coverage["inventory_complete"] is True
     return baseline_integrity(meta) == "complete"
+
+
+def brief_status(record):
+    """Carry the bounds of a sampled query into a small response."""
+    result = {}
+    if record.get("relation_rules"):
+        result["relation_rules"] = record["relation_rules"]
+    integrity = record.get("baseline_integrity")
+    if integrity and integrity != "complete":
+        result["baseline_integrity"] = integrity
+    if record.get("artifact_version_ok") is False:
+        result["artifact_version_ok"] = False
+    ratio = record.get("coverage_ratio")
+    if isinstance(ratio, (int, float)) and ratio < 0.95:
+        result["coverage_ratio"] = ratio
+    probe = record.get("stale_probe") or {}
+    if probe:
+        result["new_paths"] = "not-checked"
+    state = "stale" if record.get("stale") else probe.get("state")
+    if probe.get("error"):
+        state = "unknown"
+    if state and state != "not-detected":
+        result["freshness"] = state
+    return result
+
+
+def relation_rule_status(meta):
+    stored = (meta.get("analysis_profile") or {}).get("reference_revision")
+    if isinstance(stored, int) and stored < REFERENCE_REVISION:
+        return {"relation_rules": {"indexed": stored, "current": REFERENCE_REVISION,
+                                   "state": "rebuild-for-current-rules"}}
+    return {}
 
 
 def _change_batch(root, manifest):

@@ -318,7 +318,7 @@ def cmd_ensure(args):
     integrity = baseline_integrity(meta)
     modules = AnalysisModules(getattr(args, "disable_module", ()))
     panel_anchors = bool((meta.get("analysis_profile") or {}).get("panel_anchor_revision"))
-    requested_profile = analysis_profile(args.content_cap_mb, modules, boundaries, panel_anchors)
+    requested_profile = analysis_profile(args.content_cap_mb, modules, boundaries, panel_anchors, root=root)
     profile_changed = meta.get("analysis_profile") != requested_profile
     emit({"rec": "meta", "cmd": "ensure", "root": root,
           "generation_before": gen0,

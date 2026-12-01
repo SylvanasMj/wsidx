@@ -10,9 +10,9 @@ import tempfile
 from wsidx_core.content_profile import node_type_of
 from wsidx_core.contracts import ARTIFACT_VERSION
 from wsidx_core.filesystem_paths import display_path, long_path, workspace_path
-from wsidx_core.freshness import staleness_probe
+from wsidx_core.freshness import relation_rule_status, staleness_probe
 from wsidx_core.generation_store import current_index_dir, generation_id_at, index_read_scope, is_sqlite_index, read_manifest
-from wsidx_core.graph import related_paths
+from wsidx_core.graph import related_paths, verified_python_import
 from wsidx_core.panel_access import PanelRequestError, PanelTree, assert_owned, ready_panel
 from wsidx_core.panels import relative_path
 from wsidx_core.project_sources import live_check
@@ -215,8 +215,8 @@ def _impact_row(panel, path, distance, edge, status, proof=None):
             **({"via": edge["to"]} if distance > 1 else {}),
             **({"item": proof} if proof is not None else {}),
             **({"test": True} if node_type_of(path)[0] == "test" else {}),
-            **({"verification_state": edge["verification_state"]}
-               if edge.get("verification_state") not in (None, "verified") else {}),
+            **({"verification_state": edge.get("verification_state") or "unknown"}
+               if edge.get("verification_state") != "verified" else {}),
             **_check_status(status)}
 
 
@@ -251,6 +251,20 @@ def _scoped_index_relations(index, seed, branch, limit, edge_count):
     return ordered[:limit], len(ordered), items, seen
 
 
+def _cross_followup(tree, route, hops):
+    """Only offer cross-panel reads for confirmed first-hop imports on the page."""
+    if route["panel"] == "." and not any(tree.children(tree.top)):
+        return {}
+    targets = [f"{row['panel']}:{row['path']}" for row in hops
+               if row.get("distance") == 1 and verified_python_import(
+                   {**row, "verification_state": row.get("verification_state", "verified")})]
+    if not targets:
+        return {}
+    return {"cross_from_first_hops": {"tool": "expand_evidence", "targets": targets,
+                                      "arguments": {"view": "cross", "format": "brief",
+                                                    "generation": route["generation_id"]}}}
+
+
 def _scoped_impact(root, target, via, limit):
     tree = PanelTree(root)
     name, _, target_path = target.partition(":")
@@ -263,6 +277,8 @@ def _scoped_impact(root, target, via, limit):
             return {"engine": "wsidx", "state": status["state"], "message": status.get("message", "面板索引不可用")}
         seed = assert_owned(directory, relative_path(target_path), status["panel_boundaries"])
         branch = assert_owned(directory, branch, status["panel_boundaries"])
+        if seed == branch:
+            raise ValueError("via 需要指定另一个文件作为第一跳")
         index, meta = active
         generation = generation_id_at(index)
         if meta.get("artifact_version") != ARTIFACT_VERSION:
@@ -294,12 +310,33 @@ def _scoped_impact(root, target, via, limit):
                                      items.get(edge["form"]) if distance == 1 else None))
         stale = any(check.get("index_state") == "changed" or check["state"] == "missing" for check in statuses)
         issues = any(check["state"] in ("invalid-path", "missing", "syntax-error", "unreadable") for check in statuses)
-        route = {"panel": panel.id, "target": f"{panel.id}:{seed}", "generation_id": generation}
+        route = {"panel": panel.id, "target": f"{panel.id}:{seed}", "generation_id": generation,
+                 "new_paths": "not-checked", **relation_rule_status(meta)}
         if status["baseline_integrity"] != "complete":
             route["baseline_integrity"] = status["baseline_integrity"]
         target_check = _check_status(target_status)
+        # Every related path in this scoped traversal starts at this one branch.
+        # The first row survives pagination because distance is the first sort key.
+        first = ordered[0][1] if ordered else None
+        if first and first[2]:
+            first_hop = {"state": "verified-import", "line": first[1].get("line"),
+                         "local_second_hops": total - 1}
+            if total == 1:
+                first_hop["message"] = "该代索引已确认第一跳静态导入，当前面板未找到经它到达的第二跳静态导入。"
+        elif first:
+            edge = first[1]
+            first_hop = {"state": "indexed-reference-only", "form": edge.get("form"), "line": edge.get("line"),
+                         "verification_state": edge.get("verification_state") or "unknown",
+                         "message": "索引记录了第一跳的引用证据。二跳仅沿已确认的静态 Python 导入继续，此处停止。"}
+        elif _location(tree, panel, branch) is None:
+            first_hop = {"state": "via-not-located", "message": "在当前面板范围内未定位到指定的第一跳文件。"}
+        elif record(branch) is None:
+            first_hop = {"state": "via-located-unindexed", "message": "第一跳文件已定位，该代索引尚未收录它。"}
+        else:
+            first_hop = {"state": "via-located-no-verified-import", "message": "第一跳文件已定位，索引未确认它静态导入目标。"}
         return {"engine": "wsidx", "index_storage": "sqlite" if sqlite else "jsonl", "state": "stale" if stale else "ready",
-                "reference_page": route, "scope": {"via": branch, "depth": 2}, "cross_panel": "deferred",
+                "reference_page": route, "scope": {"via": branch, "depth": 2}, "first_hop": first_hop,
+                "cross_panel": "deferred", **(_cross_followup(tree, route, shown) if not stale else {}),
                 "affected": shown, "truncated": total > limit, "graph_access": dict(seen),
                 **({"target_check": target_check} if target_check else {}),
                 **({"check_has_issues": True} if issues else {})}
@@ -322,7 +359,7 @@ def supplement(root, target, include, limit, run_panel, *, via=None):
     if include == "references":
         return result
 
-    code, records = run_panel("ask", f"--limit={limit}", "--", "check", target)
+    code, records = run_panel("ask", "--graph-only", f"--limit={limit}", "--", "check", target)
     if code not in (0, 5) or not records or records[0].get("partial"):
         return {**result, "state": "partial", "message": "影响范围未核验完整"}
     if _snapshot_storage(tree, [route]) != storage:
@@ -352,5 +389,8 @@ def supplement(root, target, include, limit, run_panel, *, via=None):
     return {**result, "state": "stale" if stale else "ready",
             "cross_panel": "candidates-checked" if result["cross_panel"] == "deferred" else result["cross_panel"],
             "affected": shown, "truncated": truncated or len(affected) > limit,
+            **(_cross_followup(tree, route, shown) if not stale else {}),
+            **({"message": "目标已收录，本次查询未找到已索引的下游。跳过测试前可用源码搜索核对其他调用方式。"}
+               if not affected and not stale else {}),
             **({"target_check": target_check} if target_check else {}),
             **({"check_has_issues": True} if code == 5 else {})}

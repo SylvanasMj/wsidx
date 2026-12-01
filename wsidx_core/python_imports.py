@@ -1,6 +1,7 @@
 """Resolve local Python modules from actual import statements in indexed files."""
 
 import ast
+import os
 import posixpath
 from pathlib import PurePosixPath
 import re
@@ -8,9 +9,21 @@ from collections import defaultdict
 from importlib.util import resolve_name
 
 
-REVISION = 3
+REVISION = 4
 FROM_MODULE = re.compile(r"from[ \t]+([.\w]+)")
 IMPORT_NAME = re.compile(r"[\w.]+")
+
+
+def root_package(root):
+    """Qualified name when the indexed directory itself is a regular package."""
+    names = []
+    while os.path.isfile(os.path.join(root, "__init__.py")):
+        parent, name = os.path.split(root)
+        if not name.isidentifier():
+            break
+        names.append(name)
+        root = parent
+    return ".".join(reversed(names))
 
 
 def _module_candidates(roots, dotted_name, files):
@@ -31,7 +44,7 @@ def _roots_for(path, files):
     package_root = directory
     while package_root and posixpath.join(package_root, "__init__.py") in files:
         package_root = posixpath.dirname(package_root)
-    return tuple(dict.fromkeys((package_root, directory, "src", "")))
+    return tuple(dict.fromkeys((package_root, "src", "")))
 
 
 def _file_ancestor(expression, parents):
@@ -101,16 +114,76 @@ def passive_initializer(text):
     )
 
 
-def _importlib_aliases(tree):
-    modules, functions = set(), set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            modules.update(alias.asname or alias.name for alias in node.names
-                           if alias.name == "importlib")
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "importlib":
-            functions.update(alias.asname or alias.name for alias in node.names
-                             if alias.name == "import_module")
-    return modules, functions
+def _literal_calls(tree):
+    """Find calls with an unambiguous importlib binding in an enclosing scope."""
+    parents = {tree: None}
+    bindings = defaultdict(dict)
+    calls = []
+    stack = [(tree, tree)]
+
+    def bind(scope, name, kind=None, line=0):
+        # Conflicting bindings make the calling convention unknown.
+        previous, first = bindings[scope].get(name, (kind, line))
+        bindings[scope][name] = (kind if previous == kind else None, min(first, line))
+
+    while stack:
+        node, scope = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if hasattr(node, "name"):
+                bind(scope, node.name)
+            parents[node] = parents[scope] if isinstance(scope, ast.ClassDef) else scope
+            # Decorators, defaults and base classes are evaluated in the outer scope.
+            body = node.body if isinstance(node.body, list) else (node.body,)
+            stack.extend((child, node) for child in body)
+            stack.extend((child, scope) for child in getattr(node, "decorator_list", ()))
+            if isinstance(node, ast.ClassDef):
+                stack.extend((child, scope) for child in (*node.bases, *node.keywords))
+            else:
+                args = node.args
+                for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg):
+                    if arg is not None:
+                        bind(node, arg.arg)
+                stack.extend((value, scope) for value in (*args.defaults, *args.kw_defaults) if value is not None)
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                kind = None
+                if isinstance(node, ast.Import) and alias.name == "importlib":
+                    kind = "module"
+                elif (isinstance(node, ast.ImportFrom) and not node.level
+                      and node.module == "importlib" and alias.name == "import_module"):
+                    kind = "function"
+                bind(scope, alias.asname or alias.name.split(".")[0], kind, node.lineno)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bind(scope, node.id)
+        elif (isinstance(node, ast.Attribute) and node.attr == "import_module"
+              and isinstance(node.ctx, (ast.Store, ast.Del)) and isinstance(node.value, ast.Name)):
+            bind(scope, node.value.id)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            bind(scope, node.name)
+        elif isinstance(node, ast.Call):
+            calls.append((node, scope))
+        stack.extend((child, scope) for child in ast.iter_child_nodes(node))
+
+    for call, scope in calls:
+        func = call.func
+        if isinstance(func, ast.Name):
+            name, expected = func.id, "function"
+        elif (isinstance(func, ast.Attribute) and func.attr == "import_module"
+              and isinstance(func.value, ast.Name)):
+            name, expected = func.value.id, "module"
+        else:
+            continue
+        call_scope = scope
+        while scope is not None and name not in bindings[scope]:
+            scope = parents[scope]
+        if scope is None:
+            continue
+        kind, line = bindings[scope][name]
+        if kind == expected and (scope is not call_scope or call.lineno >= line):
+            match = _literal_module_import(call)
+            if match:
+                yield match
 
 
 def _literal_argument(call, name, position):
@@ -119,13 +192,10 @@ def _literal_argument(call, name, position):
     return arg if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
 
 
-def _literal_module_import(call, modules, functions):
-    func = call.func
-    if isinstance(func, ast.Name):
-        if func.id not in functions:
-            return None
-    elif not (isinstance(func, ast.Attribute) and func.attr == "import_module"
-              and isinstance(func.value, ast.Name) and func.value.id in modules):
+def _literal_module_import(call):
+    if (len(call.args) > 2 or any(kw.arg not in ("name", "package") for kw in call.keywords)
+            or any(isinstance(arg, ast.Starred) for arg in call.args)
+            or any(kw.arg in ("name", "package")[:len(call.args)] for kw in call.keywords)):
         return None
     literal = _literal_argument(call, "name", 0)
     if literal is None or literal.lineno != literal.end_lineno:
@@ -144,7 +214,7 @@ def _literal_module_import(call, modules, functions):
     return literal, target
 
 
-def read_imports(text, path, files, is_passive_initializer, panel_anchors=False):
+def read_imports(text, path, files, is_passive_initializer, panel_anchors=False, root_package=""):
     """Return line-based evidence and an optional parse error."""
     if "import" not in text:
         return {}, None
@@ -153,64 +223,99 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False)
     except (SyntaxError, ValueError, RecursionError) as exc:
         return {}, {"line": getattr(exc, "lineno", None), "kind": type(exc).__name__}
 
-    absolute_roots = _roots_for(path, files)
+    absolute_roots = () if root_package else _roots_for(path, files)
     if "__file__" in text:
         absolute_roots += _declared_roots(tree, path)
     directory_parts = posixpath.dirname(path).split("/") if "/" in path else []
     lines = text.split("\n")
     result = defaultdict(list)
-    modules, functions = _importlib_aliases(tree) if panel_anchors and "import_module" in text else ((), ())
+
+    def package_paths(module):
+        if module == root_package and "__init__.py" in files:
+            return ("__init__.py",)
+        if module.startswith(root_package + "."):
+            return _module_candidates(("",), module[len(root_package) + 1:], files)
+        return ()
+
+    def absolute_paths(module):
+        if not root_package:
+            return _module_candidates(absolute_roots, module, files)
+        local = package_paths(module)
+        if absolute_roots:  # Explicit sys.path additions can supply another candidate.
+            return tuple(sorted(set(local).union(_module_candidates(absolute_roots, module, files))))
+        return local
 
     def add(node, paths, pattern, group=0, external=None):
         if not paths and not external:
             return
-        line = lines[node.lineno - 1]
+        line_number = node.lineno
+        line = lines[line_number - 1]
         column = _character_offset(line, node.col_offset)
         match = pattern.match(line, column)
+        if pattern is FROM_MODULE and not match:
+            # A backslash may separate the 'from' keyword and its module.
+            while line.rstrip().endswith("\\") and line_number < node.end_lineno:
+                line_number += 1
+                line = lines[line_number - 1]
+                match = IMPORT_NAME.match(line, len(line) - len(line.lstrip()))
+                if match:
+                    group = 0
+                    break
         if match:
             literal = match[group]
             form, token = ("python-import", literal) if paths else ("external-python-import", external)
-            result[node.lineno].append(
+            result[line_number].append(
                 (form, token, match.start(group), literal, paths))
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                paths = _module_candidates(absolute_roots, alias.name, files)
+                paths = absolute_paths(alias.name)
                 add(alias, paths, IMPORT_NAME, external=alias.name if panel_anchors else None)
         elif isinstance(node, ast.ImportFrom):
-            if node.level > len(directory_parts):
-                continue
-            if node.level:
+            external = None
+            if not node.level:
+                paths_for = absolute_paths
+                external = node.module
+            elif root_package:
+                package = ".".join((root_package, *directory_parts))
+                try:
+                    parent = resolve_name("." * node.level, package)
+                except (ValueError, ImportError):
+                    continue
+                paths_for = lambda name: package_paths(f"{parent}.{name}")
+                external = f"{parent}.{node.module}" if node.module else parent
+            elif node.level <= len(directory_parts):
                 parent = "/".join(directory_parts[:len(directory_parts) + 1 - node.level])
-                roots = (parent,)
+                paths_for = lambda name: _module_candidates((parent,), name, files)
             else:
-                roots = absolute_roots
+                continue
+            if not panel_anchors:
+                external = None
             if node.module:
-                paths = _module_candidates(roots, node.module, files)
-                external = node.module if panel_anchors and not node.level else None
+                paths = paths_for(node.module)
                 add(node, paths, FROM_MODULE, 1, external)
                 if external and not paths:
                     for alias in node.names:
                         if alias.name != "*":
                             add(alias, (), IMPORT_NAME, external=f"{external}.{alias.name}")
-                if (len(paths) != 1 or not paths[0].endswith("/__init__.py")
+                if (len(paths) != 1 or posixpath.basename(paths[0]) != "__init__.py"
                         or not is_passive_initializer(paths[0])):
                     continue
-                roots = (posixpath.dirname(paths[0]),)
+                parent = posixpath.dirname(paths[0])
+                paths_for = lambda name: _module_candidates((parent,), name, files)
             for alias in node.names:
                 if alias.name != "*":
-                    paths = _module_candidates(roots, alias.name, files)
-                    add(alias, paths, IMPORT_NAME)
-        elif (modules or functions) and isinstance(node, ast.Call):
-            dynamic = _literal_module_import(node, modules, functions)
-            if dynamic:
-                literal, target = dynamic
-                if _module_candidates(absolute_roots, target, files):
-                    continue
+                    paths = paths_for(alias.name)
+                    add(alias, paths, IMPORT_NAME, external=f"{external}.{alias.name}"
+                        if not node.module and external else None)
+    if "import_module" in text and not absolute_paths("importlib"):
+        for literal, target in _literal_calls(tree):
+            paths = absolute_paths(target)
+            if paths or panel_anchors:
                 line = lines[literal.lineno - 1]
                 start = _character_offset(line, literal.col_offset)
                 end = _character_offset(line, literal.end_col_offset)
-                result[literal.lineno].append(
-                    ("external-python-dynamic-import", target, start, line[start:end], ()))
+                form = "python-dynamic-import" if paths else "external-python-dynamic-import"
+                result[literal.lineno].append((form, target, start, line[start:end], paths))
     return dict(result), None

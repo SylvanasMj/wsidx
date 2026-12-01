@@ -1,10 +1,44 @@
 """Run an explicit validator and optionally account for its reported test cases."""
 
+import os
+from pathlib import Path
 import stat
 import subprocess
 import tempfile
 
 from wsidx_core.content_readers import CONTENT_CAP
+from wsidx_core.filesystem_paths import display_path
+
+
+def _run_validator(root, argv, result, **options):
+    try:
+        return subprocess.run(argv, cwd=root, **options)
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 267 or not root.is_dir():
+            raise
+    # CreateProcess requires a short working directory even for an extended path.
+    # Each junction targets a short, existing path. Never change the parent's cwd.
+    import _winapi
+    target = Path(display_path(root))
+    with tempfile.TemporaryDirectory(prefix="wsidx-cwd-") as scratch:
+        alias = Path(target.anchor)
+        links = []
+        try:
+            for part in target.parts[1:]:
+                child = alias / part
+                if len(str(child).encode("utf-16-le")) // 2 >= 248:
+                    link = Path(scratch) / str(len(links))
+                    _winapi.CreateJunction(str(alias), str(link))
+                    links.append(link)
+                    child = link / part
+                alias = child
+            if not os.path.samefile(alias, root):
+                raise OSError("临时工作目录与项目根目录不一致")
+            result["cwd_mode"] = "windows-junction"
+            return subprocess.run(argv, cwd=alias, **options)
+        finally:
+            for link in reversed(links):
+                link.rmdir()
 
 
 def _report_stamp(path):
@@ -80,7 +114,7 @@ def run_validation(root, argv, timeout, junit_report=None):
     before = _report_stamp(report) if report is not None else None
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         try:
-            process = subprocess.run(argv, cwd=root, stdin=subprocess.DEVNULL,
+            process = _run_validator(root, argv, result, stdin=subprocess.DEVNULL,
                                      stdout=stdout, stderr=stderr, timeout=timeout, check=False)
             result["exit_code"] = process.returncode
             result["state"] = "passed" if process.returncode == 0 else "failed"

@@ -103,6 +103,19 @@ def panel_snapshot(root, boundaries, generation=None):
     else:
         index, meta = read_generation(root, generation)
     state = "ready" if indexed_boundaries(meta) == boundaries else "scope-outdated"
+    if state == "ready" and generation is None:
+        profile = meta.get("analysis_profile") or {}
+        python = profile.get("modules", {}).get("python-imports", {})
+        if python.get("state") == "available" and python.get("revision", 0) < 4:
+            # Older package-root indexes can have valid files and no package imports.
+            # Pinned reads retain the published generation's original evidence.
+            try:
+                from wsidx_core.python_imports import root_package
+            except ModuleNotFoundError:
+                pass  # The optional analyzer is absent from this installation.
+            else:
+                if root_package(long_path(root)):
+                    state = "scope-outdated"
     return index, meta, state
 
 

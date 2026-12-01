@@ -394,7 +394,7 @@ def rebuild_project(root, cap_mb, modules, boundaries, execution, *, facts_cache
 def update_project(root, paths, cap_mb, modules, boundaries, patterns, execution, *, facts_cache=None, maintenance=None):
     paths = sorted({relative_path(path) for path in paths})
     with index_read_scope(maintenance=maintenance):
-        saved_args = (root, analysis_profile(cap_mb, modules, boundaries, True), patterns)
+        saved_args = (root, analysis_profile(cap_mb, modules, boundaries, True, root=root), patterns)
         previous = _saved_project(*saved_args, facts_cache, maintenance=maintenance)
         cap = int(cap_mb * 1024 * 1024)
         tracking = ProjectTracking(root, cap, previous, facts_cache=facts_cache, maintenance=maintenance)

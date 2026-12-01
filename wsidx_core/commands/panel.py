@@ -1,6 +1,7 @@
 """Route reads through a panel tree and maintain one owner's index."""
 
 import math
+import json
 import re
 import sys
 import time
@@ -13,7 +14,7 @@ from wsidx_core.content_readers import AnalysisModules
 from wsidx_core.execution import add_execution_options, execution_for
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
 from wsidx_core.freshness import baseline_integrity, workspace_changes
-from wsidx_core.generation_store import generation_id_at, index_read_scope
+from wsidx_core.generation_store import generation_id_at, index_read_scope, is_sqlite_index, scan_manifest
 from wsidx_core.panel_access import (
     INDEX_ERRORS, PanelRequestError, PanelTree, assert_owned, panel_snapshot, ready_panel,
 )
@@ -79,17 +80,19 @@ def add_panel_parser(sub):
     routes.add_argument("--topic", help="按登记的主题选择面板")
     routes.add_argument("--all", action="store_true", help="查整个树")
     ask.add_argument("--local", action="store_true", help="跳过跨面板候选")
+    ask.add_argument("--graph-only", action="store_true", help="check 仅按索引关系选测")
     ask.add_argument("--content", action="store_true", help="search 时读取选中面板的正文")
     ask.add_argument("--exact", action="store_true", help="search 时只匹配完整文件名或相对路径")
     summary = ask.add_mutually_exclusive_group()
     summary.add_argument("--compact", action="store_true", help="search 或 refs 的简明首屏，跨面板引用按需展开")
-    summary.add_argument("--brief", action="store_true", help="精确 search 或 refs 的位置、展开编号和关键状态")
+    summary.add_argument("--brief", action="store_true", help="context 的入口和测试、精确 search 或 refs 的位置")
+    summary.add_argument("--full", action="store_true", help="context 的完整目录、配置声明和诊断")
     ask.add_argument("--limit", type=int, help="每个面板及其关联结果的展示上限")
 
     expand = actions.add_parser("expand", help="从指定代际读取完整引用、跨面板候选或审计")
     expand.add_argument("view", choices=EXPAND_VIEWS)
     expand.add_argument("target", help="refs/cross 使用 面板ID:相对路径，audit 使用面板 ID")
-    expand.add_argument("--generation", required=True, help="首屏 routes 中的 generation_id")
+    expand.add_argument("--generation", help="首屏代际；用 - 作目标可直接从管道中的 refs 简报读取")
     expand.add_argument("--limit", type=int, default=50, help="引用及候选的显示上限")
     expand.add_argument("--item", type=int, help="refs 中只展开指定编号的关系，从 1 开始")
     expand.add_argument("--occurrence", type=int, help="在 --item 指定的关系内，只取指定位置的原文，从 1 开始")
@@ -144,6 +147,8 @@ def _routes(tree, args):
         return [(panel, query) for panel in panels], "explicit"
     if args.all:
         return [(panel, query) for panel in tree.walk()], "all"
+    if args.exact and "/" not in query and args.topic is None:
+        return [(panel, query) for panel in tree.walk()], "basename"
     if args.topic is not None or (not is_path and query):
         text = (args.topic if args.topic is not None else query).strip().casefold()
         panels = []
@@ -159,12 +164,17 @@ def _routes(tree, args):
 
 
 def _read(parser, dispatch, root, index, command, queries, limit, content=False, *,
-          exact_field=None, pinned_exact_target=False, reference_offset=0):
+          exact_field=None, pinned_exact_target=False, reference_offset=0, selected_item=False, overview_brief=False,
+          graph_only=False):
     argv = ["--root", str(root), command, "--limit", str(limit)]
     if command == "context":
+        if overview_brief:
+            argv.append("--brief")
         if queries[0]:
             argv.append(f"--task={queries[0]}")
     else:
+        if graph_only and command == "check":
+            argv.append("--graph-only")
         if content:
             argv.append("--content")
         if exact_field:
@@ -175,6 +185,7 @@ def _read(parser, dispatch, root, index, command, queries, limit, content=False,
     if pinned_exact_target:
         parsed._pinned_exact_target = True
         parsed._reference_offset = reference_offset
+        parsed._selected_item = selected_item
         parsed.occurrences = True
     with collect_records() as records:
         code = dispatch[command](parsed)
@@ -199,7 +210,7 @@ def _ancestor_targets(targets):
     return ancestors
 
 
-def _cross_replies(tree, targets, command, limit, parser, dispatch, *, include_generation=False):
+def _cross_replies(tree, targets, command, limit, parser, dispatch, *, include_generation=False, graph_only=False):
     replies, snapshots = [], []
     ancestors = _ancestor_targets(targets)
     for panel in tree.walk():
@@ -242,7 +253,7 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, include_g
                 paths = list(dict.fromkeys(relative_path(row["from"]) for row in candidates))
                 for path in paths:
                     assert_owned(root, path, status["panel_boundaries"])
-                code, records = _read(parser, dispatch, root, index, "check", paths, limit)
+                code, records = _read(parser, dispatch, root, index, "check", paths, limit, graph_only=graph_only)
                 status["check_exit_code"] = code
                 if code not in (0, 5):
                     status["state"] = "query-error"
@@ -255,7 +266,12 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, include_g
 
 
 def _ask(tree, args, parser, dispatch):
-    compact = args.compact or args.brief
+    if args.graph_only and args.command != "check":
+        raise PanelRequestError("--graph-only 适用于 check")
+    if args.full and args.command != "context":
+        raise PanelRequestError("--full 适用于 context")
+    overview_brief = args.command == "context" and (args.brief or not (args.full or args.query or args.compact))
+    compact = args.compact or args.brief or overview_brief
     limit = args.limit if args.limit is not None else (10 if args.command == "context" or compact else 50)
     if limit < 1:
         raise PanelRequestError("--limit 必须为正整数")
@@ -265,7 +281,7 @@ def _ask(tree, args, parser, dispatch):
         raise PanelRequestError("--exact 适用于按文件名或路径查询的 search")
     if args.brief and args.command == "search" and not args.exact:
         raise PanelRequestError("search --brief 需要 --exact")
-    if compact and args.command not in ("search", "refs"):
+    if compact and args.command not in ("search", "refs") and not overview_brief:
         if args.brief:
             raise PanelRequestError("--brief 适用于 search 或 refs")
         raise PanelRequestError("--compact 适用于 search 或 refs")
@@ -288,7 +304,7 @@ def _ask(tree, args, parser, dispatch):
             if args.command in PATH_COMMANDS or exact_field == "path":
                 assert_owned(root, query, status["panel_boundaries"])
             code, records = _read(parser, dispatch, root, index, args.command, [query], limit, args.content,
-                                  exact_field=exact_field)
+                                  exact_field=exact_field, overview_brief=overview_brief, graph_only=args.graph_only)
             status["exit_code"] = code
             if code not in (0, 5):
                 status["state"] = "query-error"
@@ -303,12 +319,23 @@ def _ask(tree, args, parser, dispatch):
         except INDEX_ERRORS as exc:
             status.update(state="query-error", message=str(exc))
 
-    cross, related = (_cross_replies(tree, targets, args.command, limit, parser, dispatch)
+    cross, related = (_cross_replies(tree, targets, args.command, limit, parser, dispatch, graph_only=args.graph_only)
                       if targets and not compact else ([], []))
     failures = {status["state"] for status in snapshots + related if status["state"] != "ready"}
     failures.update(state for state, _ in tree.errors.values())
     partial = bool(failures)
     summary = {}
+    if overview_brief:
+        summaries = {reply["panel"]: reply["record"] for reply in replies}
+        for route in snapshots:
+            route.update({k: v for k, v in summaries.get(route["panel"], {}).items() if k not in ("format", "rec")})
+        emit({"rec": "meta", "format": "brief", "partial": partial,
+              "routes": [{k: v for k, v in route.items() if k not in ("panel_boundaries", "exit_code")}
+                         for route in snapshots], "expand_view": "audit",
+              **({"route_errors": tree.errors} if tree.errors else {})})
+        if failures.intersection(("query-error", "unreadable-index", "unreadable-registry")):
+            return 4
+        return 2 if partial or not routes else 0
     if compact:
         snapshots, replies = compact_reply(args.command, snapshots, replies)
         pinned = {route["panel"].casefold() for route in snapshots if route.get("generation_id")}
@@ -349,6 +376,21 @@ def _selected_evidence(record, item, occurrence):
 
 
 def _expand(tree, args, parser, dispatch):
+    if args.target == "-":
+        if args.generation or args.view != "refs":
+            raise PanelRequestError("管道只接收 refs 简报，代际由简报提供")
+        try:
+            brief = json.load(sys.stdin)
+            routes = brief["routes"]
+            if brief.get("format") != "brief" or brief.get("partial") is not False or len(routes) != 1:
+                raise ValueError
+            args.target, args.generation = routes[0]["target"], routes[0]["generation_id"]
+            if not all(isinstance(v, str) and v for v in (args.target, args.generation)):
+                raise ValueError
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise PanelRequestError("需要一个包含唯一引用目标及代际的完整 refs 简报") from exc
+    if not args.generation:
+        raise PanelRequestError("请提供 --generation 或从管道传入 refs 简报")
     if args.limit < 1:
         raise PanelRequestError("--limit 必须为正整数")
     if args.item is not None and (args.view != "refs" or args.item < 1):
@@ -382,7 +424,7 @@ def _expand(tree, args, parser, dispatch):
     if args.view == "refs":
         limit, offset = (1, args.item - 1) if args.item is not None else (args.limit, 0)
         code, records = _read(parser, dispatch, root, index, "refs", [path], limit, pinned_exact_target=True,
-                              reference_offset=offset)
+                              reference_offset=offset, selected_item=args.item is not None)
         query_meta = next((record for record in records if record["rec"] == "meta"), {})
         if code == 0 and query_meta.get("resolved") != path:
             raise PanelRequestError("该路径不在指定代际内，请使用首屏返回的完整相对路径")
@@ -392,8 +434,11 @@ def _expand(tree, args, parser, dispatch):
                 total = query_meta.get("total_before_limit", 0)
                 raise PanelRequestError(f"关系编号 {args.item} 超出该目标的 {total} 条关系")
             evidence = _selected_evidence(record, args.item, args.occurrence)
+            route = brief_route(compact_route(status, query_meta))
+            route.pop("truncated", None)
             emit({"rec": "meta", "format": "brief", "target": f"{panel.id}:{path}", "partial": False,
-                  "routes": [brief_route(compact_route(status, query_meta))]})
+                  "selection": "occurrence" if args.occurrence else "relation", "text_form": "indexed-snippet",
+                  "routes": [route]})
             emit(evidence)
             return 0
         emit({**header, "routes": [compact_route(status, query_meta)], "target": path, "partial": code != 0})
@@ -402,8 +447,9 @@ def _expand(tree, args, parser, dispatch):
                 emit({"rec": "row", "section": "reply", "panel": panel.id, "record": record})
         return code
 
-    manifest, _, _ = load_index(SimpleNamespace(root=str(root)), need_edges=False, index_path=index)
-    if not any(record["path"] == path for record in manifest):
+    present = (index.file(path) is not None if is_sqlite_index(index)
+               else any(record["path"] == path for record in scan_manifest(index)))
+    if not present:
         raise PanelRequestError("该路径不在指定代际内，请使用首屏返回的完整相对路径")
     rows, related = _cross_replies(tree, {panel.id.casefold(): [(panel, path)]}, "refs",
                                    args.limit, parser, dispatch, include_generation=True)
@@ -435,7 +481,7 @@ def _maintain_once(root, args, force):
     modules = AnalysisModules(args.disable_module)
     execution = execution_for(args, "maintain")
     if reason == "ready":
-        profile = analysis_profile(args.content_cap_mb, modules, boundaries, panel_anchors=True)
+        profile = analysis_profile(args.content_cap_mb, modules, boundaries, panel_anchors=True, root=root)
         if profile != meta.get("analysis_profile"):
             reason = "profile-changed"
         elif patterns != (meta.get("coverage") or {}).get("ignore_patterns"):

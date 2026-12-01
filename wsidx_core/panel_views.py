@@ -2,11 +2,13 @@
 
 from collections import defaultdict
 
+from wsidx_core.freshness import brief_status
+
 
 _ROUTE_FIELDS = ("panel", "path", "state", "generation_id", "baseline_integrity", "message", "hint", "exit_code")
 _QUERY_FIELDS = (
     "files_indexed", "hits", "total_before_limit", "truncated", "coverage_ratio",
-    "artifact_version_ok", "stale", "resolved", "ambiguous", "candidates", "edge_load_mode",
+    "artifact_version_ok", "relation_rules", "stale", "resolved", "ambiguous", "candidates", "edge_load_mode",
 )
 _ROW_FIELDS = {
     "search": ("rec", "path", "kind", "match_state", "matched_by"),
@@ -49,16 +51,7 @@ def brief_route(route):
     for key in ("truncated", "ambiguous", "candidates"):
         if route.get(key):
             result[key] = route[key]
-    integrity = route.get("baseline_integrity")
-    if integrity and integrity != "complete":
-        result["baseline_integrity"] = integrity
-    if route.get("artifact_version_ok") is False:
-        result["artifact_version_ok"] = False
-    freshness = (route.get("stale_probe") or {}).get("state")
-    if route.get("stale"):
-        result["freshness"] = "stale"
-    elif freshness and freshness != "not-detected":
-        result["freshness"] = freshness
+    result.update(brief_status(route))
     return result
 
 

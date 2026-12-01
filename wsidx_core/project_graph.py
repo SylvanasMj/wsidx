@@ -66,11 +66,11 @@ def plan_relations(index, edges, anchors, analyze, changed, previous_files, curr
     deltas = Counter(edge["to"] for edge in edges)
     deltas.subtract(edge["to"] for edge in old_edges)
     degree_changed = {target for target, difference in deltas.items() if difference}
-    fingerprint_changed = {path for path in changed if previous_files.get(path, {}).get("sha1")
-                           != current_files.get(path, {}).get("sha1")}
+    fingerprint_changed = {path for path in changed if previous_files.get(path, {}).get("fingerprint")
+                           != current_files.get(path, {}).get("fingerprint")}
     dependencies = list(index.incoming_rank_dependencies(degree_changed, fingerprint_changed))
     full_groups = {row.group for row in dependencies if row.source not in analyze
-                   and row.target in fingerprint_changed and row.nearest}
+                   and row.target in fingerprint_changed}
     degree_groups = defaultdict(list)
     for row in dependencies:
         if row.source not in analyze and row.group not in full_groups and row.target in degree_changed:
@@ -87,12 +87,12 @@ def plan_relations(index, edges, anchors, analyze, changed, previous_files, curr
             counts_before[target] = index.edge_count(target)
         return counts_before[target] + deltas[target]
 
-    # A changed nearest fingerprint can alter the resolution of the group.
+    # A changed fingerprint at any distance can alter the resolution of the group.
     # A degree-only change can alter just some of the guess flags.
     complete = list(index.edge_groups(full_groups))
     old_edges.extend(complete)
     edges.extend(edge.copy() for edge in complete)
-    fingerprints = {edge["to"]: current_files.get(edge["to"], {}).get("sha1") for edge in edges}
+    fingerprints = {edge["to"]: current_files.get(edge["to"], {}).get("fingerprint") for edge in edges}
     score_relations(edges, fingerprints, indegree)
     scored = len(edges)
     hints, decision_rows = _degree_changes(index, degree_groups, preload, indegree)

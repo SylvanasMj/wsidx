@@ -9,7 +9,7 @@ from contextvars import ContextVar
 
 from wsidx_core.contracts import ARTIFACT_VERSION, INDEX_DIRNAME
 from wsidx_core.filesystem_paths import display_path
-from wsidx_core.freshness import baseline_integrity, staleness_probe
+from wsidx_core.freshness import baseline_integrity, relation_rule_status, staleness_probe
 
 
 _RECORDS = ContextVar("wsidx_report_records", default=None)
@@ -71,6 +71,7 @@ def cover(meta, cmd, forms, hits, extra=None, total=None, man=None):
                        "exclusion_samples")}}
     if "analysis_profile" in meta:
         o["analysis_profile"] = meta["analysis_profile"]
+        o.update(relation_rule_status(meta))
     for key in ("inventory_complete", "document_content", "python_import_errors"):
         if key in c:
             o["coverage"][key] = c[key]
