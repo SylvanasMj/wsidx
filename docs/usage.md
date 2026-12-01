@@ -71,6 +71,8 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 
 已有面板索引可直接读取。要补入字面量动态导入的证据，运行源文件所属子面板的 `panel maintain`。它会根据分析版本按需重建。
 
+源码和测试分在两个面板时，测试可能导入包入口，再由入口导出要改的模块。运行 `panel ask check` 后，如果直接跨面板候选为零，可在首条记录的 `routes[].cross_from_first_hops` 查看本页已有证据的第一跳。例如查 Click 的 `src:formatting.py` 时，可沿 `src:__init__.py` 继续。在同一总面板执行提示里的 `command` 参数，才会读取这一步的跨面板候选。打开候选的来源行和测试断言，可以进一步判断该跑哪一项。
+
 查 Python 动态导入时，工具会核对调用处的名字绑定。先用 `load("fee_rules")` 导入、后把 `load` 改成预览函数，两处调用可区分。分支、延迟执行或运行时替换都可能使绑定无法静态确认，遇到零引用仍应核对源码。
 
 对 `unittest.mock` 的 `with` 块和函数装饰器，分析器识别 `patch("importlib.import_module", ...)` 和 `patch.object(importlib, "import_module", ...)`。在调用处取得替身时，不会把这次调用记作目标模块的已验证导入。测试是否检验了某项生产行为，还需核对断言及实际运行结果。

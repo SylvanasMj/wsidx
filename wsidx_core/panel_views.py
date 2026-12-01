@@ -3,6 +3,21 @@
 from collections import defaultdict
 
 from wsidx_core.freshness import brief_status
+from wsidx_core.graph import verified_python_import
+
+
+def first_hop_targets(panel, rows, *, brief=False):
+    """Qualify only displayed, verified first-hop Python imports."""
+    targets = []
+    for row in rows:
+        if row.get("distance") != 1 or row.get("index_state", "unchanged") != "unchanged":
+            continue
+        # Brief impact rows omit the state only for verified edges.
+        edge = ({"form": row.get("form"), "verification_state": row.get("verification_state", "verified")}
+                if brief else row["evidence"])
+        if verified_python_import(edge):
+            targets.append(f"{panel}:{row['path']}")
+    return targets
 
 
 _ROUTE_FIELDS = ("panel", "path", "state", "generation_id", "baseline_integrity", "message", "hint", "exit_code")

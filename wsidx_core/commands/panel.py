@@ -9,17 +9,20 @@ from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 
-from wsidx_core.build_pipeline import analysis_profile, build_index, scan_workspace
+from wsidx_core.build_pipeline import PANEL_ANCHOR_REVISION, analysis_profile, build_index, scan_workspace
 from wsidx_core.content_readers import AnalysisModules
+from wsidx_core.contracts import ARTIFACT_VERSION
 from wsidx_core.execution import add_execution_options, execution_for
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
-from wsidx_core.freshness import baseline_integrity, workspace_changes
+from wsidx_core.freshness import baseline_integrity, relation_rule_status, workspace_changes
 from wsidx_core.generation_store import generation_id_at, index_read_scope, is_sqlite_index, scan_manifest
 from wsidx_core.panel_access import (
     INDEX_ERRORS, PanelRequestError, PanelTree, assert_owned, panel_snapshot, ready_panel,
 )
 from wsidx_core.panel_links import anchor_candidates, target_keys
-from wsidx_core.panel_views import brief_reply, brief_route, compact_reply, compact_route, reference_state
+from wsidx_core.panel_views import (
+    brief_reply, brief_route, compact_reply, compact_route, first_hop_targets, reference_state,
+)
 from wsidx_core.panels import (
     PanelBusyError, PanelConfigError, child_directory, is_basename_query, panel_boundaries, panel_id, panel_lock,
     query_path, relative_path, update_mount,
@@ -214,6 +217,7 @@ def _ancestor_targets(targets):
 def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles, include_generation=False,
                    graph_only=False):
     replies, snapshots = [], []
+    checked_owners, nonempty_or_incomplete = set(), set()
     ancestors = _ancestor_targets(targets)
     for panel in tree.walk():
         related = {(owner, path): None for dependency in panel.depends_on
@@ -246,6 +250,15 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles,
             status.update(external_anchors_capped=meta.get("external_anchors_capped"),
                           panel_anchor_revision=(meta.get("analysis_profile") or {}).get("panel_anchor_revision"),
                           truncated=truncated, candidates_shown=len(candidates))
+            if command == "check":
+                owners = {owner.id for owner, _ in related}
+                checked_owners.update(owners)
+                if (truncated or status["external_anchors_capped"] or status["baseline_integrity"] != "complete"
+                        or status["panel_anchor_revision"] != PANEL_ANCHOR_REVISION
+                        or meta.get("artifact_version") != ARTIFACT_VERSION or relation_rule_status(meta)):
+                    nonempty_or_incomplete.update(owners)
+                else:
+                    nonempty_or_incomplete.update(row["target_panel"] for row in candidates)
             if not (declared or candidates or status["external_anchors_capped"]):
                 continue
             replies.extend({"rec": "row", "section": "cross-candidate", "panel": panel.id,
@@ -265,7 +278,24 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles,
         except INDEX_ERRORS as exc:
             status.update(state="query-error", message=str(exc))
         snapshots.append(status)
-    return replies, snapshots
+    return replies, snapshots, checked_owners - nonempty_or_incomplete
+
+
+def _check_followup(panel, generation, records):
+    header = records[0]
+    if (not generation or header.get("relation_rules") or header.get("artifact_version_ok") is False
+            or header.get("stale") or (header.get("stale_probe") or {}).get("state") != "not-detected"):
+        return {}
+    if not any(row.get("section") == "target" and row.get("index_state") == "unchanged" for row in records):
+        return {}
+    targets = first_hop_targets(panel, (row for row in records if row.get("section") == "related"))
+    if not targets:
+        return {}
+    return {"cross_from_first_hops": {
+        "message": f"本次已查面板的索引未返回直接跨面板候选，可沿 {targets[0]} 继续查。",
+        "targets": targets, "generation": generation,
+        "command": ["panel", "expand", "--generation", generation, "--", "cross", targets[0]],
+    }}
 
 
 def _ask(tree, args, parser, dispatch):
@@ -291,6 +321,7 @@ def _ask(tree, args, parser, dispatch):
     routes, route_by = _routes(tree, args)
     replies, snapshots, targets = [], [], defaultdict(list)
     profiles = {}
+    checks = {}
     issues = False
     for panel, query in routes:
         status, active = ready_panel(tree, panel, require_relations=args.command in PATH_COMMANDS)
@@ -319,6 +350,8 @@ def _ask(tree, args, parser, dispatch):
                 profiles[panel.id] = meta.get("analysis_profile") or {}
                 for path in _resolved_targets(args.command, records):
                     targets[panel.id.casefold()].append((panel, path))
+                if args.command == "check" and code == 0 and status["baseline_integrity"] == "complete":
+                    checks[panel.id] = (generation_id_at(index), records)
             replies.extend({"rec": "row", "section": "reply", "panel": panel.id, "record": row}
                            for row in records)
         except PanelRequestError as exc:
@@ -326,12 +359,17 @@ def _ask(tree, args, parser, dispatch):
         except INDEX_ERRORS as exc:
             status.update(state="query-error", message=str(exc))
 
-    cross, related = (_cross_replies(tree, targets, args.command, limit, parser, dispatch, profiles=profiles,
-                                     graph_only=args.graph_only)
-                      if targets and not compact else ([], []))
+    cross, related, empty_owners = (_cross_replies(tree, targets, args.command, limit, parser, dispatch,
+                                                  profiles=profiles, graph_only=args.graph_only)
+                                    if targets and not compact else ([], [], set()))
     failures = {status["state"] for status in snapshots + related if status["state"] != "ready"}
     failures.update(state for state, _ in tree.errors.values())
     partial = bool(failures)
+    if empty_owners and not partial:
+        for route in snapshots:
+            owner = route["panel"]
+            if owner in checks and owner in empty_owners:
+                route.update(_check_followup(owner, *checks[owner]))
     summary = {}
     if overview_brief:
         summaries = {reply["panel"]: reply["record"] for reply in replies}
@@ -460,9 +498,9 @@ def _expand(tree, args, parser, dispatch):
                else any(record["path"] == path for record in scan_manifest(index)))
     if not present:
         raise PanelRequestError("该路径不在指定代际内，请使用首屏返回的完整相对路径")
-    rows, related = _cross_replies(tree, {panel.id.casefold(): [(panel, path)]}, "refs",
-                                   args.limit, parser, dispatch, include_generation=True,
-                                   profiles={panel.id: meta.get("analysis_profile") or {}})
+    rows, related, _ = _cross_replies(tree, {panel.id.casefold(): [(panel, path)]}, "refs",
+                                      args.limit, parser, dispatch, include_generation=True,
+                                      profiles={panel.id: meta.get("analysis_profile") or {}})
     failures = {source["state"] for source in related if source["state"] != "ready"}
     failures.update(state for state, _ in tree.errors.values())
     emit({**header, "target": path, "related_panels": related, "partial": bool(failures),

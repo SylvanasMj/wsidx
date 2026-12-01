@@ -12,8 +12,9 @@ from wsidx_core.contracts import ARTIFACT_VERSION
 from wsidx_core.filesystem_paths import display_path, long_path, workspace_path
 from wsidx_core.freshness import relation_rule_status, staleness_probe
 from wsidx_core.generation_store import current_index_dir, generation_id_at, index_read_scope, is_sqlite_index, read_manifest
-from wsidx_core.graph import related_paths, verified_python_import
+from wsidx_core.graph import related_paths
 from wsidx_core.panel_access import PanelRequestError, PanelTree, assert_owned, ready_panel
+from wsidx_core.panel_views import first_hop_targets
 from wsidx_core.panels import is_basename_query, query_path, relative_path
 from wsidx_core.project_sources import live_check
 from wsidx_core.store import incoming_edge_reader
@@ -260,13 +261,13 @@ def _scoped_index_relations(index, seed, branch, limit, edge_count):
     return ordered[:limit], len(ordered), items, seen
 
 
-def _cross_followup(tree, route, hops):
+def _cross_followup(tree, route, hops, check_routes=()):
     """Only offer cross-panel reads for confirmed first-hop imports on the page."""
     if route["panel"] == "." and not any(tree.children(tree.top)):
         return {}
-    targets = [f"{row['panel']}:{row['path']}" for row in hops
-               if row.get("distance") == 1 and verified_python_import(
-                   {**row, "verification_state": row.get("verification_state", "verified")})]
+    plan = next((item.get("cross_from_first_hops", {}) for item in check_routes if item["panel"] == route["panel"]), {})
+    targets = (plan["targets"] if plan and plan["generation"] == route["generation_id"]
+               else first_hop_targets(route["panel"], hops, brief=True))
     if not targets:
         return {}
     return {"cross_from_first_hops": {"tool": "expand_evidence", "targets": targets,
@@ -401,7 +402,7 @@ def supplement(root, target, include, limit, run_panel, *, via=None):
     return {**result, "state": "stale" if stale else "ready",
             "cross_panel": "candidates-checked" if result["cross_panel"] == "deferred" else result["cross_panel"],
             "affected": shown, "truncated": truncated or len(affected) > limit,
-            **(_cross_followup(tree, route, shown) if not stale else {}),
+            **(_cross_followup(tree, route, shown, records[0].get("routes", ())) if not stale else {}),
             **({"message": "目标已收录，本次查询未找到已索引的下游。跳过测试前可用源码搜索核对其他调用方式。"}
                if not affected and not stale else {}),
             **({"target_check": target_check} if target_check else {}),
