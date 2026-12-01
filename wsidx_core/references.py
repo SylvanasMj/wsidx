@@ -26,7 +26,7 @@ EXTERNAL_EXTENSIONS = BINARY_EXT | CODE_EXT | DOC_EXT | CONTENT_MODULES.keys() |
 def references_at(line, names, numbered, source_dir, indexed_paths, panel_anchors=False, *,
                   markdown=False, definitions=None, number=0):
     """Yield one observation per spelling per line, with its local path candidates."""
-    if markdown and ("](" in line or "][" in line or (definitions and "[" in line)):
+    if markdown and ("](" in line or "][" in line or (definitions and ("[" in line or number in definitions.comments))):
         yield from _markdown_references(line, names, numbered, source_dir, indexed_paths, panel_anchors,
                                         definitions, number)
         return

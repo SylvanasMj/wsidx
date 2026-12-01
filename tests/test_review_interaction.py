@@ -112,6 +112,66 @@ class MaintainerInteraction(unittest.TestCase):
                 self.assertFalse(launches, evidence)
                 self.assertEqual("parcel-ready", evidence[0]["literal"])
 
+    def test_assertion_traces_a_local_subprocess_result_instead_of_a_shared_word(self):
+        with make_workspace() as scratch:
+            root = Path(scratch)
+            (root / "billing.py").write_text('def status(): return "invoice-paid"\n')
+            (root / "runner.py").write_text('from billing import status\nprint(status())\n')
+            (root / "test_a_dictionary.py").write_text(
+                'def test_word():\n    word = "invoice-paid"\n    assert word == "invoice-paid"\n')
+            (root / "test_runner.py").write_text(
+                'import subprocess, sys\ndef test_cli():\n'
+                '    actual = subprocess.run([sys.executable, "-m", "runner"], capture_output=True, text=True)\n'
+                '    value: str = actual.stdout.strip()\n'
+                '    assert value == "invoice-paid"\n')
+            for storage in ("jsonl", "sqlite"):
+                with self.subTest(storage=storage):
+                    self.assertEqual(0, run_cli(root, "project", "enable", "--storage", storage)[0])
+                    code, rows, _ = run_cli(root, "check", "billing.py", "--limit", "1")
+                    self.assertEqual(0, code)
+                    hint, = [r for r in rows if r.get("section") == "behavior-test"]
+                    self.assertEqual(("test_runner.py", "assertion-and-cli-launch"), (hint["path"], hint["basis"]))
+                    assertion, = hint["assertions"]
+                    self.assertEqual((5, {"name": "value", "line": 4}, 3),
+                                     (assertion["line"], assertion["assignment"], assertion["launch"]["line"]))
+                    self.assertEqual(1, rows[0]["behavior_test_search"]["literal_only"])
+
+    def test_local_result_evidence_stops_at_rebinding_control_flow_and_scope(self):
+        import textwrap
+        from wsidx_core.behavior_tests import _evidence
+
+        launch = 'subprocess.check_output([sys.executable, "-m", "runner"], text=True).strip()'
+        check = 'assert actual == "invoice-paid"'
+        def classify(body, preamble=""):
+            source = ('import subprocess, sys\n' + preamble + 'def test_first():\n'
+                      + textwrap.indent(body, '    ') + '\n')
+            return _evidence(source.encode(), {b"invoice-paid"}, {"runner.py": None},
+                             {"runner.py": {}, "other.py": {}})
+
+        for body, preamble in [(f'actual = {launch}\nself.assertEqual(actual, "invoice-paid")', ""),
+                               (f'actual = invoke()\n{check}', f'def invoke():\n    return {launch}\n'),
+                               (f'actual = {launch}\n{check}', 'def unrelated():\n    global actual\n')]:
+            evidence, launches = classify(body, preamble)
+            self.assertTrue(launches, evidence)
+            self.assertEqual("actual", evidence[0]["assignment"]["name"])
+        cases = [
+            f'actual = {launch}\nactual = "wrong"\n{check}',
+            f'actual = {launch}\nactual = subprocess.check_output([sys.executable, "-m", "other"])\n{check}',
+            f'actual = {launch}\nif flag:\n    actual = fake()\n{check}',
+            f'if flag:\n    actual = {launch}\n{check}',
+            f'actual = (lambda: {launch})\n{check}',
+            f'global actual\nactual = {launch}\n{check}',
+            f'actual = {launch}\nassert [actual for actual in values] == "invoice-paid"',
+            f'actual = {launch}\ndef nested(actual):\n    {check}',
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                evidence, launches = classify(body)
+                self.assertFalse(launches, evidence)
+                self.assertEqual("invoice-paid", evidence[0]["literal"])
+        conditional = f'def invoke():\n    if flag:\n        return "invoice-paid"\n    return {launch}\n'
+        self.assertFalse(classify(f'actual = invoke()\n{check}', conditional)[1])
+
     def test_no_test_reads_for_plain_module_without_a_contract_or_known_entry(self):
         with make_workspace() as scratch:
             root = Path(scratch)

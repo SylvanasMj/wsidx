@@ -111,6 +111,71 @@ class LinkEvidenceTests(unittest.TestCase):
                                     "--item", "1", "--occurrence", "2")
                 self.assertEqual(row["definition"], proof["occurrences"][0]["definition"])
 
+    def test_comment_definition_is_hidden_until_the_document_changes(self):
+        self.write("draft/fees.md", "draft")
+        self.write("stable/fees.md", "stable")
+        guide = "support/guide.md"
+        document = (
+            "# Checkout\n\n<!-- obsolete example\n[fee-guide]: ../draft/fees.md#rates\n-->\n\n"
+            "See [the fee schedule][fee-guide].\n\n[fee-guide]: ../stable/fees.md#rates\n"
+        )
+        for backend in ("jsonl", "sqlite"):
+            with self.subTest(backend=backend):
+                self.write(guide, document)
+                self.cli("project", "enable", "--storage", backend)
+                self.assertEqual([], self.refs("draft/fees.md"))
+                row, = self.refs("stable/fees.md", "--nearest", "--resolved")
+                self.assertEqual((guide, 7, 1, "unique", "verified"), (
+                    row["path"], row["line"], row["count"], row["resolution"], row["verification_state"]))
+                self.assertEqual({"line": 9, "column": 14, "destination": "../stable/fees.md#rates"},
+                                 row["definition"])
+                self.write(guide, document.replace("<!-- obsolete example\n", "").replace("-->\n", ""))
+                audit = self.cli("project", "update", guide)[0]["audit"]
+                self.assertEqual([guide], [entry["path"] for entry in audit["source_reads"]])
+                self.assertEqual([], self.refs("stable/fees.md"))
+                after = self.refs("draft/fees.md", "--nearest", "--resolved")
+                self.assertEqual((5, 3), (after[0]["line"], after[0]["definition"]["line"]))
+                self.cli("project", "enable", "--storage", backend)
+                self.assertEqual(after, self.refs("draft/fees.md", "--nearest", "--resolved"))
+
+    def test_comment_boundaries_shield_filename_fallbacks_and_preserve_visible_siblings(self):
+        self.write("draft.md", "hidden")
+        self.write("live.md", "visible")
+        live = "[visible](live.md)"
+        self.write("guide.md", "\n".join((
+            "<!-- hidden block [dead](draft.md)",
+            'path "draft.md"',
+            "--> [also raw HTML](draft.md)",
+            "before <!-- [dead](draft.md) --> 中文 " + live + " <!-- draft.md -->",
+            "next <!-- hidden across lines",
+            "draft.md --> " + live,
+            "```md",
+            "<!--",
+            "```",
+            live,
+            "a `<!--` example " + live,
+            r"an escaped \<!-- " + live,
+            "",
+            "    <!--",
+            "",
+            live,
+            "starts <!-- inline across an indented continuation",
+            "    [hidden](draft.md)",
+            "[hidden](draft.md) --> " + live,
+            "an unclosed inline opener <!--",
+            "# new heading " + live + " -->",
+        )))
+        for backend in ("jsonl", "sqlite"):
+            with self.subTest(backend=backend):
+                self.cli("project", "enable", "--storage", backend)
+                self.assertEqual([], self.refs("draft.md"))
+                row, = self.refs("live.md", "--resolved", "--nearest")
+                hits = [row, *row["additional_occurrences"]]
+                self.assertEqual([4, 6, 10, 11, 12, 16, 19, 21], [hit["line"] for hit in hits])
+                for hit in hits:
+                    offset = hit["token_offset"]
+                    self.assertEqual("live.md", hit["snippet"][offset:offset + 7])
+
     def test_reference_definition_changes_or_late_target_only_recheck_their_sources(self):
         self.write("a/policy.md", "A")
         self.write("b/policy.md", "B")
@@ -169,7 +234,7 @@ class LinkEvidenceTests(unittest.TestCase):
         self.write("b/config.md", "target")
         for backend in ("jsonl", "sqlite"):
             with self.subTest(backend=backend):
-                with patch.object(build_pipeline, "REFERENCE_REVISION", 4):
+                with patch.object(build_pipeline, "REFERENCE_REVISION", 5):
                     self.cli("project", "enable", "--storage", backend)
                 old = self.cli("panel", "ask", "refs", "b/config.md", "--brief")[0]
                 self.assertEqual("rebuild-for-current-rules", old["routes"][0]["relation_rules"]["state"])

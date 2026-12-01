@@ -143,6 +143,72 @@ def _literal_statements(data, wanted):
     return statements
 
 
+def _assertion_args(node):
+    if isinstance(node, ast.Assert):
+        return [node.test]
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr.startswith("assert")):
+        unary = node.func.attr in ("assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone")
+        return node.args[:1 if unary else 2]
+    return ()
+
+
+def _result_source(expr):
+    """Unwrap common subprocess output projections without following arbitrary calls."""
+    while True:
+        if isinstance(expr, ast.Attribute) and expr.attr in ("stdout", "stderr", "returncode"):
+            expr = expr.value
+        elif (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
+              and expr.func.attr in ("strip", "rstrip", "lstrip", "decode")
+              and not expr.keywords and all(isinstance(arg, ast.Constant) for arg in expr.args)):
+            expr = expr.func.value
+        else:
+            return expr
+
+
+def _shared_names(body):
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            yield from node.names
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _assigned_results(body, launch_call, shared):
+    """Associate assertions with proven local assignments in a straight-line block."""
+    bound = {}
+    for stmt in body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            target = stmt.targets[0].id
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            target = stmt.target.id
+        else:
+            node = stmt.value if isinstance(stmt, ast.Expr) else stmt
+            operands = _assertion_args(node) if bound else ()
+            if isinstance(node, ast.Assert) and isinstance(node.test, ast.Compare):
+                operands = [node.test.left, *node.test.comparators] if bound else ()
+            values = [_result_source(arg) for arg in operands]
+            if all(isinstance(val, (ast.Constant, ast.Name)) for val in values):
+                for val in values:
+                    if isinstance(val, ast.Name) and val.id in bound:
+                        yield node, bound[val.id]
+                        break
+            # Branches, unknown statements and scope changes end the straight-line proof.
+            bound.clear()
+            continue
+        value = _result_source(stmt.value)
+        launch = (launch_call(value, assignment=True) if isinstance(value, ast.Call) else
+                  bound[value.id][0] if isinstance(value, ast.Name) and value.id in bound else None)
+        if launch and target not in shared:
+            bound[target] = (launch, {"name": target, "line": stmt.lineno})
+        elif isinstance(value, (ast.Constant, ast.Name)):
+            bound.pop(target, None)
+        else:
+            bound.clear()
+
+
 def _evidence(data, contracts, entries, records):
     if b"assert" not in data:
         return [], False
@@ -162,41 +228,46 @@ def _evidence(data, contracts, entries, records):
     except (SyntaxError, ValueError, RecursionError, tokenize.TokenError, UnicodeError):
         return None, False
 
-    def direct_launch(expr):
-        for node in ast.walk(expr):
-            if isinstance(node, ast.Call) and (launch := _launch(node, names, entries, records)):
-                return launch
-        return None
-
-    # Only follow returns of a named module-level helper called by the assertion.
-    # An unrelated test in the same file may run a different executable.
+    # Preserve direct invocation evidence while requiring a simple returned
+    # value before tracing it through a local assignment.
     helpers = {}
+    forwarded = {}
     for name, fn in definitions.items():
         for stmt in fn.body:
-            if isinstance(stmt, ast.Return) and stmt.value and (launch := direct_launch(stmt.value)):
-                helpers[name] = launch
+            if isinstance(stmt, ast.Return) and stmt.value:
+                for call in ast.walk(stmt.value):
+                    if isinstance(call, ast.Call) and (launch := _launch(call, names, entries, records)):
+                        helpers[name] = launch
+                        if (stmt is fn.body[-1] and call is _result_source(stmt.value)
+                                and all(isinstance(s, (ast.Pass, ast.Expr, ast.Assign, ast.AnnAssign))
+                                        for s in fn.body[:-1])):
+                            forwarded[name] = launch
+                        break
 
+    def launch_call(call, *, assignment=False):
+        launch = _launch(call, names, entries, records)
+        lookup = forwarded if assignment else helpers
+        return launch or (lookup.get(call.func.id) if isinstance(call.func, ast.Name) else None)
+
+    may_share_names = native and (b"global" in data or b"nonlocal" in data)
+    assigned = {}
     found = []
     nodes = ((node, offset) for statement, offset in statements for node in ast.walk(statement))
     for node, offset in nodes:
-        if isinstance(node, ast.Assert):
-            args = [node.test]
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and node.func.attr.startswith("assert")):
-            args = node.args[:1] if node.func.attr in ("assertTrue", "assertFalse", "assertIsNone",
-                                                        "assertIsNotNone") else node.args[:2]
-        else:
+        if native and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            shared = set(_shared_names(node.body)) if may_share_names else ()
+            assigned.update(_assigned_results(node.body, launch_call, shared))
+        args = _assertion_args(node)
+        if not args:
             continue
         literal = None
-        launch = None
+        launch, assignment = assigned.pop(node, (None, None))
         for arg in args:
             for child in ast.walk(arg):
                 if literal is None and _text(child) in wanted:
                     literal = child
                 if launch is None and isinstance(child, ast.Call):
-                    launch = _launch(child, names, entries, records)
-                    if launch is None and isinstance(child.func, ast.Name):
-                        launch = helpers.get(child.func.id)
+                    launch = launch_call(child)
         if literal is not None or launch:
             row = {"line": node.lineno + offset}
             if literal is not None:
@@ -205,6 +276,8 @@ def _evidence(data, contracts, entries, records):
                     row["literal_line"] = literal.lineno + offset
             if launch:
                 row["launch"] = launch
+            if assignment:
+                row["assignment"] = assignment
             found.append(row)
     found.sort(key=lambda r: ("launch" not in r, r["line"]))
     return found[:5], bool(found and "launch" in found[0])
