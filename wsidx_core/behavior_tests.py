@@ -8,6 +8,7 @@ from pathlib import Path
 
 from wsidx_core.content_profile import node_type_of
 from wsidx_core.filesystem_paths import long_path
+from wsidx_core.python_syntax import unique_bindings
 
 
 _LABEL = re.compile(rb"""(["'])([a-z][a-z0-9]{1,30}(?:-[a-z0-9]{1,30})+)\1""")
@@ -23,27 +24,7 @@ def labels(data):
 
 def _module_bindings(tree):
     """Use globally unique bindings only. Shadowed names still get literal-only hints."""
-    bindings = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.alias):
-            if node.name == "*":
-                return {}, {}
-            name = node.asname or node.name.split(".")[0]
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            name = node.id
-        elif (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
-              and isinstance(node.value, ast.Name)):
-            name = node.value.id
-        elif isinstance(node, ast.arg):
-            name = node.arg
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
-                               ast.MatchAs, ast.MatchStar)):
-            name = node.name
-        elif isinstance(node, ast.MatchMapping):
-            name = node.rest
-        else:
-            continue
-        bindings[name] = None if name in bindings else node
+    bindings = unique_bindings(tree)
     names, helpers = {}, {}
     for node in tree.body:
         if isinstance(node, ast.Import):

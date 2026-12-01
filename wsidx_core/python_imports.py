@@ -8,8 +8,10 @@ import re
 from collections import defaultdict
 from importlib.util import resolve_name
 
+from wsidx_core.python_syntax import binding_name, parse_source
 
-REVISION = 5
+
+REVISION = 6
 FROM_MODULE = re.compile(r"from[ \t]+([.\w]+)")
 IMPORT_NAME = re.compile(r"[\w.]+")
 
@@ -137,6 +139,7 @@ def _literal_calls(tree):
     parents = {tree: None}
     bindings = defaultdict(dict)
     calls = []
+    escaping = []
     stack = [(tree, tree)]
 
     def bind(scope, name, kind=None, line=0):
@@ -171,17 +174,26 @@ def _literal_calls(tree):
                 elif (isinstance(node, ast.ImportFrom) and not node.level
                       and node.module == "importlib" and alias.name == "import_module"):
                     kind = "function"
-                bind(scope, alias.asname or alias.name.split(".")[0], kind, node.lineno)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            bind(scope, node.id)
-        elif (isinstance(node, ast.Attribute) and node.attr == "import_module"
-              and isinstance(node.ctx, (ast.Store, ast.Del)) and isinstance(node.value, ast.Name)):
-            bind(scope, node.value.id)
-        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
-            bind(scope, node.name)
+                bind(scope, binding_name(alias), kind, node.lineno)
+            continue  # Each alias was already classified in its import statement.
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            escaping.append((scope, node))
         elif isinstance(node, ast.Call):
             calls.append((node, scope))
+        elif not isinstance(node, ast.Attribute) or node.attr == "import_module":
+            if (name := binding_name(node)) is not None:
+                bind(scope, name)
         stack.extend((child, scope) for child in ast.iter_child_nodes(node))
+
+    for scope, declaration in escaping:
+        for name in declaration.names:
+            if name not in bindings[scope]:
+                continue
+            outer = tree if isinstance(declaration, ast.Global) else parents[scope]
+            while outer is not None and name not in bindings[outer]:
+                outer = parents[outer]
+            if outer is not None:
+                bind(outer, name)
 
     for call, scope in calls:
         func = call.func
@@ -193,9 +205,9 @@ def _literal_calls(tree):
         else:
             continue
         call_scope = scope
-        while scope is not None and name not in bindings[scope]:
+        while scope is not None and name not in bindings[scope] and "*" not in bindings[scope]:
             scope = parents[scope]
-        if scope is None:
+        if scope is None or "*" in bindings[scope]:
             continue
         kind, line = bindings[scope][name]
         if kind == expected and (scope is not call_scope or call.lineno >= line):
@@ -232,14 +244,14 @@ def _literal_module_import(call):
     return literal, target
 
 
-def read_imports(text, path, files, is_passive_initializer, panel_anchors=False, root_package="", namespace_package=""):
+def read_imports(text, path, files, is_passive_initializer, panel_anchors=False, root_package="", namespace_package="",
+                 *, parsed=None):
     """Return line-based evidence and an optional parse error."""
     if "import" not in text:
         return {}, None
-    try:
-        tree = ast.parse(text, filename=path)
-    except (SyntaxError, ValueError, RecursionError) as exc:
-        return {}, {"line": getattr(exc, "lineno", None), "kind": type(exc).__name__}
+    tree, error = parsed if parsed is not None else parse_source(text, path)
+    if error:
+        return {}, error
 
     absolute_roots = () if root_package else _roots_for(path, files)
     if "__file__" in text:

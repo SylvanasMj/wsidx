@@ -771,6 +771,7 @@ class CorrectnessMilestoneTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertIn("cli_contract", schema)
         commands = schema["cli_contract"]["commands"]
+        self.assertEqual(set(commands), {row["name"] for row in schema["commands"]})
         self.assertIn("build", commands)
         self.assertIn("--incremental", commands["build"]["options"])
         self.assertIn("--exhaustive", commands["chain"]["options"])

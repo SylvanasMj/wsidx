@@ -26,6 +26,78 @@ class CommandCompatibilityTests(unittest.TestCase):
         self.assertEqual(code, 0, (argv, records, diagnostic))
         return records
 
+    def test_dotfile_keeps_its_own_incoming_evidence(self):
+        for path, source in ((".config.json", "dot.md"), ("config.json", "ordinary.md")):
+            self.write(path, "{}")
+            self.write(source, f"[config]({path})\n")
+        for backend in ("sqlite", "jsonl"):
+            with self.subTest(backend=backend):
+                self.call("project", "enable", "--storage", backend)
+                for query, path, source in ((".config.json", ".config.json", "dot.md"),
+                                            ("././.config.json", ".config.json", "dot.md"),
+                                            ("config.json", "config.json", "ordinary.md")):
+                    meta, row = self.call("refs", query)
+                    self.assertEqual((meta["resolved"], row["to"], row["path"], row["line"]),
+                                     (path, path, source, 1))
+                    self.assertEqual(self.call("search", "--exact", query)[1]["path"], path)
+
+    def test_ambiguous_paths_do_not_become_nodes_chain_starts_or_impact_seeds(self):
+        paths = ["a/same.py", "b/same.py"]
+        for path in paths:
+            (self.root / path).parent.mkdir()
+            self.write(path, '"""important business contract"""\n')
+        for backend in ("sqlite", "jsonl"):
+            with self.subTest(backend=backend):
+                self.call("project", "enable", "--storage", backend)
+                self.write(".wsidx/node_candidates.jsonl", json.dumps({"path": "same.py", "proposed_type": "concept"}))
+                for command in ("refs", "show", "why", "chain", "impact", "node"):
+                    rows = self.call(command, "same.py")
+                    self.assertTrue(rows[0]["ambiguous"], command)
+                    self.assertEqual(rows[0]["candidates"], paths, command)
+                    self.assertFalse(any(row.get("id") or row.get("chain") or row.get("seeds") for row in rows), command)
+                claimed = next(r for r in self.call("node", "same.py", "--with-candidates") if r.get("channel"))
+                self.assertEqual(claimed["candidates"], paths)
+                self.assertIsNone(claimed["resolved"])
+                self.assertIsNone(claimed["carrier_evidence"])
+                self.assertFalse(any(r.get("channel") for r in self.call("node", paths[0], "--with-candidates")))
+                self.assertEqual(self.call("node", paths[1])[0]["source"], paths[1])
+                self.assertEqual(self.call("chain", paths[1])[0]["start"], paths[1])
+                self.assertEqual(self.call("impact", paths[1])[0]["seeds"], [paths[1]])
+                task = self.call("impact", "important business contract")[0]
+                self.assertEqual(task["seed_mode"], "task-terms")
+                self.assertEqual(set(task["seeds"]), set(paths))
+
+    def test_path_casefold_does_not_silently_pick_a_collision(self):
+        from wsidx_core.lookup import resolve_candidates
+
+        paths = ["Main.py", "main.py", ".meta/file.md", "meta/file.md"]
+        manifest = [{"path": path} for path in paths]
+        self.assertEqual(resolve_candidates(manifest, "Main.py")["path"], "Main.py")
+        self.assertEqual(resolve_candidates(manifest, "MAIN.PY")["candidates"], paths[:2])
+        self.assertTrue(resolve_candidates(manifest, "MAIN.PY")["ambiguous"])
+        self.assertEqual(resolve_candidates(manifest, ".\\.meta\\file.md")["path"], ".meta/file.md")
+
+    def test_selected_panel_paths_never_fall_back_to_another_directory(self):
+        (self.root / "extra/nested").mkdir(parents=True)
+        self.write("extra/nested/only.py", "value = 1\n")
+        self.write("guide.md", "[use](extra/nested/only.py)\n")
+        for backend in ("sqlite", "jsonl"):
+            with self.subTest(backend=backend):
+                self.call("project", "enable", "--storage", backend)
+                self.assertEqual(self.call("refs", "only.py")[0]["resolved"], "extra/nested/only.py")
+                for selected in (".:only.py", "nested/only.py"):
+                    meta, = self.call("panel", "ask", "refs", selected, "--brief")
+                    self.assertEqual(meta["routes"][0]["references"], [])
+                    self.assertNotIn("target", meta["routes"][0])
+                meta, = self.call("panel", "ask", "refs", ".:extra/nested/only.py", "--brief")
+                route = meta["routes"][0]
+                self.assertEqual(route["target"], ".:extra/nested/only.py")
+                self.assertEqual([hit["path"] for hit in route["references"]], ["guide.md"])
+                code, rows, _ = run_cli(self.root, "panel", "ask", "check", ".:only.py", "--graph-only")
+                self.assertEqual(code, 5)
+                target, = [r["record"] for r in rows if r.get("record", {}).get("section") == "target"]
+                self.assertEqual((target["path"], target["state"]), ("only.py", "missing"))
+
     def test_impact_returns_unverified_candidate_with_provenance(self):
         self.call("build")
         generation = current_index_dir(self.root)

@@ -85,8 +85,10 @@ def _indexed_name(tree, name, limit, run_panel):
         return None
     found.sort(key=lambda row: (row["path"].casefold(), row["path"]))
     gaps = sorted(route["panel"] for route in routes if "baseline_integrity" in route)
+    # The locations were checked on disk, but newly created names were not enumerated.
     return _page("sqlite" if storage == "sqlite" else "wsidx", found, limit, total=total,
-                 basis="indexed", index_storage=storage, **({"coverage_gaps": gaps} if gaps else {}))
+                 basis="indexed", index_storage=storage, new_paths="not-checked",
+                 **({"coverage_gaps": gaps} if gaps else {}))
 
 
 def _live_names(tree, name):
@@ -179,6 +181,11 @@ def literal_locations(root, query, limit):
     return result
 
 
+def _refresh_relations(panel, rules):
+    return {"state": rules["state"], "relation_rules": rules, "panel": panel,
+            "message": "请在该面板目录刷新关系：已启用的项目用 project update --reconcile，普通面板用 panel maintain。"}
+
+
 def _reference_page(target, limit, run_panel):
     code, records = run_panel("ask", "--brief", f"--limit={limit}", "--", "refs", target)
     if code or not records or records[0].get("partial"):
@@ -190,6 +197,8 @@ def _reference_page(target, limit, run_panel):
     [route] = header["routes"]
     if route.get("artifact_version_ok") is False:
         return {"state": "incompatible-index"}
+    if rules := route.get("relation_rules"):
+        return _refresh_relations(route["panel"], rules)
     if route.get("freshness") in ("stale", "unknown"):
         return {"state": route["freshness"], "reference_page": route, "cross_panel": header["cross_panel"]}
     if not route.get("generation_id"):
@@ -285,6 +294,9 @@ def _scoped_impact(root, target, via, limit):
             return {"engine": "wsidx", "state": "incompatible-index"}
         if generation is None:
             return {"engine": "wsidx", "state": "unpinned-index"}
+        rules = relation_rule_status(meta)
+        if rules:
+            return {"engine": "wsidx", **_refresh_relations(panel.id, rules["relation_rules"])}
         sqlite = is_sqlite_index(index)
         manifest = None if sqlite else read_manifest(index)
         record = index.file if sqlite else {row["path"]: row for row in manifest}.get
@@ -311,7 +323,7 @@ def _scoped_impact(root, target, via, limit):
         stale = any(check.get("index_state") == "changed" or check["state"] == "missing" for check in statuses)
         issues = any(check["state"] in ("invalid-path", "missing", "syntax-error", "unreadable") for check in statuses)
         route = {"panel": panel.id, "target": f"{panel.id}:{seed}", "generation_id": generation,
-                 "new_paths": "not-checked", **relation_rule_status(meta)}
+                 "new_paths": "not-checked"}
         if status["baseline_integrity"] != "complete":
             route["baseline_integrity"] = status["baseline_integrity"]
         target_check = _check_status(target_status)

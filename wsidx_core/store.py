@@ -28,7 +28,7 @@ def load_index(args, need_edges=True, index_path=None):
     # this immutable directory, even if a concurrent build switches CURRENT.json.
     d = index_path or index_dir(args)
     if not has_manifest(d):
-        note("★ 还没有索引。先跑：python wsidx.py build --root \"%s\"" % os.path.abspath(args.root))
+        note('★ 还没有索引。先跑：python wsidx.py --root "%s" build' % os.path.abspath(args.root))
         return None
     man = read_manifest(d)
     edges = list(scan_edges(d)) if need_edges else []

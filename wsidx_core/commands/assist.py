@@ -117,7 +117,7 @@ def cmd_context(args):
     return 0
 
 
-def _resolve_input(root, manifest, records, given):
+def _resolve_input(root, manifest, records, given, *, exact_path=False):
     try:
         path = (root / given).resolve().relative_to(root).as_posix()
     except (OSError, ValueError, RuntimeError):
@@ -126,7 +126,7 @@ def _resolve_input(root, manifest, records, given):
         return {"state": "invalid-path", "input": given}
     if path in records or (root / path).exists():
         return {"path": path}
-    if "/" not in path:
+    if "/" not in path and not exact_path:
         match = resolve_candidates(manifest, path)
         if match["ambiguous"]:
             return {"state": "ambiguous-path", "input": given, "candidates": match["candidates"]}
@@ -191,7 +191,7 @@ def cmd_check(args):
 
     inputs = []
     for given in args.paths:
-        resolution = _resolve_input(root, manifest, records, given)
+        resolution = _resolve_input(root, manifest, records, given, exact_path=getattr(args, "_exact_path", False))
         path = resolution.get("path")
         if path is None:
             inputs.append({"rec": "row", "section": "target", **resolution})

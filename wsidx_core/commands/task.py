@@ -307,7 +307,7 @@ def cmd_ensure(args):
     if not idx:
         emit({"rec": "meta", "cmd": "ensure", "root": root, "ok": False,
               "action": "none", "error": "还没有索引",
-              "hint": "先跑 `wsidx build --root \"%s\"`" % root})
+              "hint": '先跑 `wsidx --root "%s" build`' % root})
         return 2
     man, _, meta = idx
     index_path = (getattr(meta, "index_dir", None) or meta.get("_index_dir"))

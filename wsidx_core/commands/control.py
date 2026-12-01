@@ -25,7 +25,7 @@ def cmd_index(args):
         if not os.path.isfile(rp):
             emit({"rec": "meta", "cmd": "index list", "root": root, "ok": False,
                   "error": "没有注册表",
-                  "hint": "先跑 `wsidx index build --root \"%s\"`" % root})
+                  "hint": '先跑 `wsidx --root "%s" index build`' % root})
             return 2
         try:
             reg = json.loads(read_text(rp) or "{}")

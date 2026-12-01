@@ -1,48 +1,33 @@
-"""Path/query lookup helpers: normalization, unique resolution, ambiguity reporting."""
-
-import os
+"""Resolve indexed paths without losing literal filenames or picking an arbitrary match."""
 
 
-def norm(p):
-    return p.replace("\\", "/").lstrip("./")
+def norm(path):
+    path = path.replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
 
 
-def resolve(man, query):
-    """把用户给的路径解析成清单里的 path（支持：全路径 / 后缀 / basename）"""
-    q = norm(query).lower()
-    byp = {r["path"].lower(): r["path"] for r in man}
-    if q in byp:
-        return byp[q]
-    hits = [r["path"] for r in man if norm(r["path"]).lower().endswith("/" + q) or norm(r["path"]).lower() == q]
-    if len(hits) == 1:
-        return hits[0]
-    base = [r["path"] for r in man if os.path.basename(r["path"]).lower() == q]
-    if len(base) == 1:
-        return base[0]
-    return (hits or base or [None])[0]
+def resolve_candidates(manifest, query, *, exact_path=False):
+    """Prefer the literal relative path, then a case-folded path, then a component suffix."""
+    query = norm(query)
+    folded = query.casefold()
+    suffix = "/" + folded
+    exact = []
+    tails = []
+    for record in manifest:
+        path = record["path"]
+        if path == query:
+            return {"path": path, "ambiguous": False, "candidates": [path]}
+        key = path.casefold()
+        if key == folded:
+            exact.append(path)
+        elif not exact_path and key.endswith(suffix):
+            tails.append(path)
+    hits = exact or tails
+    return {"path": hits[0] if len(hits) == 1 else None, "ambiguous": len(hits) > 1, "candidates": hits}
 
 
-def resolve_candidates(man, query):
-    """Resolve a query to a unique path, or report ambiguity instead of guessing.
-
-    Returns {"path": str|None, "ambiguous": bool, "candidates": [str]}.
-    The first candidate is never silently returned when more than one matches.
-    """
-    q = norm(query).lower()
-    byp = {r["path"].lower(): r["path"] for r in man}
-    if q in byp:
-        return {"path": byp[q], "ambiguous": False, "candidates": [byp[q]]}
-    hits = [r["path"] for r in man
-            if norm(r["path"]).lower().endswith("/" + q) or norm(r["path"]).lower() == q]
-    if len(hits) == 1:
-        return {"path": hits[0], "ambiguous": False, "candidates": hits}
-    base = [r["path"] for r in man if os.path.basename(r["path"]).lower() == q]
-    cands = []
-    for item in hits + base:
-        if item not in cands:
-            cands.append(item)
-    if len(cands) == 1:
-        return {"path": cands[0], "ambiguous": False, "candidates": cands}
-    if len(cands) > 1:
-        return {"path": None, "ambiguous": True, "candidates": cands}
-    return {"path": None, "ambiguous": False, "candidates": []}
+def resolve(manifest, query):
+    """Return a unique path for callers that only accept one target."""
+    return resolve_candidates(manifest, query)["path"]

@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import stat
 
-from wsidx_core.build_pipeline import analysis_profile, build_index
+from wsidx_core.build_pipeline import BuildInputs, analysis_profile, build_index
 from wsidx_core.content_profile import BINARY_EXT
 from wsidx_core.contracts import CURRENT_GENERATION_FILE, GENERATED_ARTIFACTS, INDEX_DIRNAME, IndexBusyError
 from wsidx_core.freshness import project_baseline_usable
@@ -90,8 +90,8 @@ class ProjectTracking:
         return (Lookup(names, "filename", observed), Lookup(numbers, "knumber", observed),
                 Lookup(paths, "path", observed), initializer)
 
-    def observe_python(self, relative, text, imports):
-        self.python[relative] = observe(text, relative, imports)
+    def observe_python(self, relative, text, imports, *, parsed):
+        self.python[relative] = observe(text, relative, imports, parsed=parsed)
 
     def observation(self, relative, record, purpose):
         if relative not in self.observations:
@@ -414,7 +414,7 @@ def update_project(root, paths, cap_mb, modules, boundaries, patterns, execution
                                   analyzed_sources=[], written=[], impact=[], generation_id=previous["id"])
             return None, tracking.audit
 
-        maps = name_maps_of(rows.values())
+        name_map, k_map = name_maps_of(rows.values())
         affected = _affected_sources(tracking, rows, structural, modules)
         for path in tracking.content_changed | affected.keys():
             tracking.forget(path)
@@ -427,8 +427,9 @@ def update_project(root, paths, cap_mb, modules, boundaries, patterns, execution
         built = {"manifest": manifest, "unchanged": rows.keys() - analyze,
                  "content_cap_hit": [row["path"] for row in manifest if row["size"] > cap and row["ext"] not in BINARY_EXT],
                  "file_stat_errors": [], "fingerprint_errors": []}
-        tracking.prepared = (built, *maps, (previous["edges"], previous["anchors"]),
-                             previous["meta"], "project reported paths")
+        tracking.prepared = BuildInputs(built=built, name_map=name_map, k_map=k_map,
+                                        previous_relations=(previous["edges"], previous["anchors"]),
+                                        previous_meta=previous["meta"], reason="project reported paths")
         sources = ordered if tracking.snapshot is None else (path for path in ordered if path in analyze)
         scan = {**previous["facts"]["scan"], "files": [(path, str(root / path)) for path in sources]}
         result = build_index(root, content_cap_mb=cap_mb, modules=modules, boundaries=boundaries,

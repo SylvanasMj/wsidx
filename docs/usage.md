@@ -153,7 +153,7 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 | 定位固定文本 | `search="literal"` 调用 `rg`，返回文件和行号。此项需要 `rg` 在 PATH 中 |
 | 查看引用或改动影响 | `include="references"` 或 `include="impact"` 复用 wsidx 关系索引。需要先确定一个文件 |
 
-`workspace_workflow(query="src/pricing.py")` 只返回 `primary`，不启动关系查询。已选中同名文件时可用具体路径继续。索引命中的文件名结果以已发布清单为依据。
+`workspace_workflow(query="src/pricing.py")` 只返回 `primary`。仅传文件名时，索引命中的数量以已发布清单为依据；`primary.new_paths="not-checked"` 表示尚未枚举新增路径。此时即使清单内只有一个命中，补查引用或影响也会返回 `needs-selection`。确认目标后，将该项的 `target` 原样作为 `path` 再查，例如 `workspace_workflow(path=".:pricing.py", include="impact")`。直接提供具体路径可在一次调用内得到补充证据。
 
 `workspace_workflow(query="src/pricing.py", include="impact")` 先发一条含路径的 MCP 进度，再在同一次调用的 `supplement` 中返回一、二跳位置、有变化的现场检查状态等。跨面板线索会标成 `candidate`。关系索引过期、缺目标或查询中途换代时，`supplement.state` 指明问题，`primary` 仍可用。支持 MCP 进度的客户端可以提前显示路径。
 

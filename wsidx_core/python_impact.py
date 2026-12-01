@@ -1,9 +1,11 @@
 """Store local Python call shapes and check them against changed declarations."""
 
 import ast
-from collections import Counter, defaultdict
+from collections import defaultdict
 from functools import lru_cache
 from inspect import Parameter, Signature
+
+from wsidx_core.python_syntax import parse_source, unique_bindings
 
 
 def _parameters(arguments):
@@ -21,27 +23,6 @@ def _parameters(arguments):
     return [list(parameter) for parameter in params]
 
 
-def _bound_names(tree):
-    names = Counter()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names[node.name] += 1
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names[node.id] += 1
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            if isinstance(node.value, ast.Name):
-                names[node.value.id] += 1
-        elif isinstance(node, ast.arg):
-            names[node.arg] += 1
-        elif isinstance(node, ast.alias):
-            names[node.asname or node.name.split(".")[0]] += 1
-        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
-            names[node.name] += 1
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            names[node.rest] += 1
-    return names
-
-
 def _target(imports, line, spelling):
     candidates = {path for form, _, _, literal, paths in imports.get(line, ())
                   if form == "python-import" and literal == spelling for path in paths}
@@ -50,34 +31,30 @@ def _target(imports, line, spelling):
     return None
 
 
-def observe(text, relative, imports):
-    try:
-        tree = ast.parse(text, filename=relative)
-    except (SyntaxError, ValueError, RecursionError):
+def observe(text, relative, imports, *, parsed=None):
+    tree, _ = parsed if parsed is not None else parse_source(text, relative)
+    if tree is None or not (bindings := unique_bindings(tree)):
         return {"functions": {}, "calls": []}
-    bindings = _bound_names(tree)
     functions = {}
     aliases = {}
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if bindings[node.name] == 1 and not node.decorator_list:
+            if bindings.get(node.name) is node and not node.decorator_list:
                 functions[node.name] = _parameters(node.args)
         elif isinstance(node, ast.ImportFrom) and node.module:
             target = _target(imports, node.lineno, "." * node.level + node.module)
             for alias in node.names:
                 name = alias.asname or alias.name
-                if target and bindings[name] == 1 and alias.name != "*":
+                if target and bindings.get(name) is alias:
                     aliases[name] = (target, alias.name)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 name = alias.asname or alias.name
                 target = _target(imports, alias.lineno, alias.name)
-                if target and bindings[name] == 1 and (alias.asname or "." not in name):
+                if target and bindings.get(name) is alias and (alias.asname or "." not in name):
                     aliases[name] = (target, None)
 
     calls = []
-    if bindings["*"]:
-        return {"functions": {}, "calls": []}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue

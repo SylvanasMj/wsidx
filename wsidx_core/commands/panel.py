@@ -164,7 +164,7 @@ def _routes(tree, args):
 
 
 def _read(parser, dispatch, root, index, command, queries, limit, content=False, *,
-          exact_field=None, pinned_exact_target=False, reference_offset=0, selected_item=False, overview_brief=False,
+          exact_field=None, exact_path=False, reference_offset=None, selected_item=False, overview_brief=False,
           graph_only=False):
     argv = ["--root", str(root), command, "--limit", str(limit)]
     if command == "context":
@@ -182,8 +182,8 @@ def _read(parser, dispatch, root, index, command, queries, limit, content=False,
         argv.extend(["--", *queries])
     parsed = parser.parse_args(argv)
     parsed._pinned_index = index
-    if pinned_exact_target:
-        parsed._pinned_exact_target = True
+    parsed._exact_path = exact_path
+    if reference_offset is not None:
         parsed._reference_offset = reference_offset
         parsed._selected_item = selected_item
         parsed.occurrences = True
@@ -254,7 +254,8 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles,
                 paths = list(dict.fromkeys(relative_path(row["from"]) for row in candidates))
                 for path in paths:
                     assert_owned(root, path, status["panel_boundaries"])
-                code, records = _read(parser, dispatch, root, index, "check", paths, limit, graph_only=graph_only)
+                code, records = _read(parser, dispatch, root, index, "check", paths, limit,
+                                      exact_path=True, graph_only=graph_only)
                 status["check_exit_code"] = code
                 if code not in (0, 5):
                     status["state"] = "query-error"
@@ -305,8 +306,11 @@ def _ask(tree, args, parser, dispatch):
                 exact_field = "path" if (route_by in ("qualified-path", "workspace-path") or "/" in query) else "basename"
             if args.command in PATH_COMMANDS or exact_field == "path":
                 assert_owned(root, query, status["panel_boundaries"])
+            exact_path = args.command in PATH_COMMANDS and (
+                route_by == "qualified-path" or "/" in args.query.replace("\\", "/"))
             code, records = _read(parser, dispatch, root, index, args.command, [query], limit, args.content,
-                                  exact_field=exact_field, overview_brief=overview_brief, graph_only=args.graph_only)
+                                  exact_field=exact_field, exact_path=exact_path,
+                                  overview_brief=overview_brief, graph_only=args.graph_only)
             status["exit_code"] = code
             if code not in (0, 5):
                 status["state"] = "query-error"
@@ -428,7 +432,7 @@ def _expand(tree, args, parser, dispatch):
     assert_owned(root, path, status["panel_boundaries"])
     if args.view == "refs":
         limit, offset = (1, args.item - 1) if args.item is not None else (args.limit, 0)
-        code, records = _read(parser, dispatch, root, index, "refs", [path], limit, pinned_exact_target=True,
+        code, records = _read(parser, dispatch, root, index, "refs", [path], limit, exact_path=True,
                               reference_offset=offset, selected_item=args.item is not None)
         query_meta = next((record for record in records if record["rec"] == "meta"), {})
         if code == 0 and query_meta.get("resolved") != path:

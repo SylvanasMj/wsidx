@@ -5,7 +5,7 @@ import os
 from wsidx_core.channels import load_node_candidates
 from wsidx_core.content_profile import BINARY_EXT, HEAD_CAP_MB, node_type_of
 from wsidx_core.contracts import NODE_CHANNEL_FILES, NODE_TYPES, NODE_TYPES_NEEDS_SEMANTICS
-from wsidx_core.lookup import resolve
+from wsidx_core.lookup import resolve_candidates
 from wsidx_core.report import cover, emit, note
 from wsidx_core.store import load_index
 from wsidx_core.commands.common import read_stdin_paths
@@ -44,9 +44,13 @@ def cmd_node(args):
     queries = read_stdin_paths(args) if args.paths else None
     if queries is not None:
         for q in queries:
-            p = resolve(man, q)
-            if p:
-                targets.append(p)
+            match = resolve_candidates(man, q)
+            if match["path"]:
+                targets.append(match["path"])
+            elif match["ambiguous"]:
+                emit({"rec": "row", "id": None, "query": q, "resolved": None, "type": None,
+                      "ambiguous": True, "candidates": match["candidates"], "lifecycle": "unresolved",
+                      "evidence_status": "none", "evidence_none_reason": "请指定候选项的工作区相对路径。"})
             else:
                 # ★ 解析不到也要**出声**：它就是"不在索引里"，不是"不存在"✗✓
                 emit({"rec": "row", "id": None, "query": q, "resolved": None,
@@ -145,7 +149,10 @@ def cmd_node(args):
         _qset = set(queries) if queries is not None else None
         _keep = []
         for _c in _rows:
-            _c["resolved"] = resolve(man, _c["path"])
+            match = resolve_candidates(man, _c["path"])
+            _c["resolved"] = match["path"]
+            if match["ambiguous"]:
+                _c["candidates"] = match["candidates"]
             if _qset is not None:
                 # ★ 显式问了这个路径就出：即便它**解析不到**（幽灵路径也要看得见，判据 N-7）✗
                 if (_c["resolved"] and _c["resolved"] in _tset) or (_c["path"] in _qset):
@@ -191,7 +198,10 @@ def cmd_node(args):
                 _life = "unresolved"
             _rec_r = by_path.get(_rp) or {}
             _sha = _rec_r.get("sha1")
-            if _in_man:
+            if _c.get("candidates"):
+                _life = "unresolved"
+                _none_reason = "主张中的路径有多个候选项，尚未确定对应文件。"
+            elif _in_man:
                 _none_reason = (
                     "★ **这条语义主张本身没有一手证据**：`type`/`proposed_type` 是**外部主张**，"
                     "工具无法从文件内容确定性推出它（判据 ③-4）。"
@@ -220,6 +230,7 @@ def cmd_node(args):
                   "id_reason": "★ 见上：语义通道的行**不给视图 id**（`type` 恒 None 时"
                                "凑不出 `<type>:<path>`）✗✓",
                   "path": _c["path"], "resolved": _rp,
+                  **({"ambiguous": True, "candidates": _c["candidates"]} if _c.get("candidates") else {}),
                   "type": _c["type"], "proposed_type": _c["proposed_type"],
                   "proposed_type_reason": _c["proposed_type_reason"],
                   "status": _c["status"], "verification_state": _c["verification_state"],

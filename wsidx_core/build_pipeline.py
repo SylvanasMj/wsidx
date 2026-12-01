@@ -124,6 +124,16 @@ class BuildResult:
     records: tuple
 
 
+@dataclass(frozen=True, kw_only=True)
+class BuildInputs:
+    built: dict
+    name_map: dict
+    k_map: dict
+    previous_relations: tuple | None
+    previous_meta: dict
+    reason: str | None
+
+
 def _regular_inputs(root, files, cap, profile, panel_anchors, incremental, python_analyzer, execution):
     previous = load_prev_generation(root) if incremental else None
     previous_path, previous_meta = previous or (None, {})
@@ -178,7 +188,8 @@ def _regular_inputs(root, files, cap, profile, panel_anchors, incremental, pytho
                           % (dn, dk, diff_same_name))
     if inc_reason is not None:
         note("★ --incremental：" + inc_reason)
-    return built, name_map, k_map, previous_relations, previous_meta, inc_reason
+    return BuildInputs(built=built, name_map=name_map, k_map=k_map, previous_relations=previous_relations,
+                       previous_meta=previous_meta, reason=inc_reason)
 
 
 def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=False,
@@ -208,11 +219,12 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
     scan_diagnostics = scan["diagnostics"]
     prepared = tracking.prepared if tracking is not None else None
     with index_read_scope():
-        built, name_map, k_map, previous_relations, previous_meta, inc_reason = (
-            prepared if prepared is not None else _regular_inputs(
-                root, files, cap, profile, panel_anchors, incremental, python_analyzer, execution))
-    inc_edges_ok = previous_relations is not None
-    previous_edges, previous_anchors = previous_relations or ({}, {})
+        inputs = prepared if prepared is not None else _regular_inputs(
+            root, files, cap, profile, panel_anchors, incremental, python_analyzer, execution)
+    built = inputs.built
+    name_map, k_map = inputs.name_map, inputs.k_map
+    inc_edges_ok = inputs.previous_relations is not None
+    previous_edges, previous_anchors = inputs.previous_relations or ({}, {})
     manifest = built["manifest"]
     content_cap_hit = built["content_cap_hit"]
     unchanged = built["unchanged"]
@@ -227,7 +239,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
     #   ★ 这是为了解决 GPT 提案的最大漏洞：**分层后跨空间边会丢**（提案 §5 自己也要求不能丢）✗✓
     #   键 = (from, form, token) ⇒ 同一文件重复提及同一 token 只记一条，体积可控 ✓
     externals = {}
-    ext_capped = bool(panel_anchors and inc_edges_ok and previous_meta.get("external_anchors_capped"))
+    ext_capped = bool(panel_anchors and inc_edges_ok and inputs.previous_meta.get("external_anchors_capped"))
     EXTERNAL_CAP = 200000          # 依据：与 walk 的 CAP 同源（实测最大工作区 16.5 万文件），留 ~1.2 倍余量
     scanned = 0
 
@@ -296,15 +308,17 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
             else tracking.lookups(rel, name_map, k_map, by_path, is_passive_initializer))
         if python_analyzer and r["ext"] == ".py":
             txt = txt.replace("\r\n", "\n").replace("\r", "\n")
+            parsed = python_analyzer.parse_source(txt, rel) if tracking is not None else None
             imports, error = python_analyzer.read_imports(
                 txt, rel, paths, initializer, panel_anchors=panel_anchors,
                 root_package=profile.get("python_root_package", ""),
-                namespace_package=profile.get("python_namespace_package", ""))
+                namespace_package=profile.get("python_namespace_package", ""), parsed=parsed)
             r.pop("python_import_error", None)
             if error:
                 r["python_import_error"] = error
             if tracking is not None:
-                tracking.observe_python(rel, txt, imports)
+                tracking.observe_python(rel, txt, imports, parsed=parsed)
+                del parsed  # Release the current tree before reading the next source.
             lines = txt.split("\n")
         else:
             lines = txt.splitlines()
@@ -452,7 +466,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
             "requested": bool(incremental),
             "applied": bool(inc_edges_ok),
             "unchanged_files": len(unchanged),
-            "reason": inc_reason,
+            "reason": inputs.reason,
         },
         "external_anchors_capped": ext_capped,
         "edge_type_def": {

@@ -8,7 +8,7 @@ from wsidx_core.cochange import git_commits, cochange_pairs, cochange_metrics, o
 from wsidx_core.contracts import CANDIDATES_FILE
 from wsidx_core.generation_store import is_sqlite_index
 from wsidx_core.graph import edge_type_of, representative_edge_key
-from wsidx_core.lookup import norm, resolve, resolve_candidates
+from wsidx_core.lookup import norm, resolve_candidates
 from wsidx_core.report import cover, emit, note
 from wsidx_core.store import IndexView, incoming_edge_reader, index_dir, load_index
 from wsidx_core.commands.common import read_stdin_paths
@@ -20,7 +20,7 @@ def cmd_refs(args):
     selected = index_dir(args)
     if is_sqlite_index(selected):
         view = IndexView(selected.meta, None, [], os.path.abspath(args.root), selected)
-        resolve_query = _sqlite_reference_resolver(selected, getattr(args, "_pinned_exact_target", False))
+        resolve_query = _sqlite_reference_resolver(selected, getattr(args, "_exact_path", False))
         with incoming_edge_reader(selected) as read_target:
             return _emit_refs(args, None, view, read_target, resolve_query=resolve_query,
                               read_page=selected.edge_page)
@@ -32,19 +32,14 @@ def cmd_refs(args):
         return _emit_refs(args, man, meta, read_target)
 
 
-def _sqlite_reference_resolver(index, pinned_exact):
+def _sqlite_reference_resolver(index, exact_path):
     manifest = None
 
     def lookup(query):
         nonlocal manifest
-        if pinned_exact:
-            exists = any(record["path"] == query for record in index.exact(query.casefold(), "path"))
-            return {"path": query if exists else None, "ambiguous": False}
-        normalized = norm(query).lower()
-        hits = [record["path"] for record in index.exact(normalized.casefold(), "path")
-                if record["path"].lower() == normalized]
-        if len(hits) == 1:
-            return {"path": hits[0], "ambiguous": False, "candidates": hits}
+        matches = index.exact(norm(query).casefold(), "path")
+        if matches or exact_path:
+            return resolve_candidates(matches, query, exact_path=True)
         # Preserve the existing path precedence and suffix/basename ambiguity.
         if manifest is None:
             manifest = index.manifest()
@@ -66,10 +61,8 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
     for q in read_stdin_paths(args):
         if resolve_query is not None:
             rc = resolve_query(q)
-        elif getattr(args, "_pinned_exact_target", False):
-            rc = {"path": q if any(record["path"] == q for record in man) else None, "ambiguous": False}
         else:
-            rc = resolve_candidates(man, q)
+            rc = resolve_candidates(man, q, exact_path=getattr(args, "_exact_path", False))
         if rc["ambiguous"]:
             pick = getattr(args, "pick", None)
             if pick:
@@ -247,8 +240,14 @@ def cmd_chain(args):
             continue
         adj.setdefault(e[frm], []).append(e)
 
+    forms = ["edges.jsonl:" + frm + "->" + to]
     for q in read_stdin_paths(args):
-        start = resolve(man, q) or norm(q)
+        match = resolve_candidates(man, q)
+        start = match["path"]
+        if start is None:
+            emit(cover(meta, "chain", forms, 0, {"query": q, "start": None, "ambiguous": match["ambiguous"],
+                                                "candidates": match["candidates"]}, man=man))
+            continue
         paths = []
         seen = set()
         amb = {}
@@ -310,7 +309,6 @@ def cmd_chain(args):
         paths.sort(key=lambda p: (-len(p), p))
         total_paths = len(paths)          # ★ 截断前的真实条数
         paths = paths[:args.limit]
-        forms = ["edges.jsonl:" + frm + "->" + to]
         emit(cover(meta, "chain", forms, len(paths),
                    {"query": q, "start": start, "direction": direction,
                     "mode": "exhaustive" if getattr(args, "exhaustive", False) else "pruned",
@@ -373,9 +371,14 @@ def cmd_impact(args):
     # ── 种子解析：**路径优先**；路径解析不到才当"任务词"（与 focus 同一口径）✓
     target = args.target
     seeds, seed_mode, terms = [], None, []
-    p0 = resolve(man, target)
-    if p0:
-        seeds, seed_mode = [p0], "path"
+    match = resolve_candidates(man, target)
+    if match["ambiguous"]:
+        emit(cover(meta, "impact", ["manifest:path"], 0, {"target": target, "seed_mode": "ambiguous-path",
+                   "ambiguous": True, "candidates": match["candidates"], "seeds": [], "seeds_count": 0,
+                   "hint": "请指定候选项的工作区相对路径。"}, man=man))
+        return 0
+    if match["path"]:
+        seeds, seed_mode = [match["path"]], "path"
     else:
         terms = [t for t in re.split(r"[\s,，、/\\|]+", target or "") if t]
         for r in man:

@@ -64,6 +64,7 @@ class WorkspaceWorkflowTests(unittest.TestCase):
                 self.cli("project", "enable", "--storage", storage)
                 result = locate(self.root, "core.py", 1, self.panel)
                 self.assertEqual((engine, storage), (result["engine"], result["index_storage"]))
+                self.assertEqual("not-checked", result["new_paths"])
                 self.assertTrue(result["truncated"])
                 self.assertEqual(2, result["total"])
 
@@ -83,6 +84,24 @@ class WorkspaceWorkflowTests(unittest.TestCase):
         proof = supplement(self.root, ".:new/core.py", "impact", 8, self.panel)
         self.assertEqual("target-not-indexed", proof["state"])
         self.assertNotIn("affected", proof)
+
+    def test_old_rules_leave_files_visible_but_require_fresh_relations(self):
+        from wsidx_core import build_pipeline
+        from wsidx_core.contracts import REFERENCE_REVISION
+
+        for storage in ("jsonl", "sqlite"):
+            with self.subTest(storage=storage):
+                with mock.patch.object(build_pipeline, "REFERENCE_REVISION", REFERENCE_REVISION - 1):
+                    self.cli("project", "enable", "--storage", storage)
+                path = locate(self.root, ".:core.py", 5, self.panel)["locations"][0]["target"]
+                for mode, via in (("references", None), ("impact", None), ("impact", "callers.py")):
+                    proof = supplement(self.root, path, mode, 5, self.panel, via=via)
+                    self.assertEqual("rebuild-for-current-rules", proof["state"])
+                    self.assertEqual(REFERENCE_REVISION - 1, proof["relation_rules"]["indexed"])
+                    self.assertNotIn("affected", proof)
+                    self.assertNotIn("reference_page", proof)
+                self.cli("project", "update", "--reconcile")
+                self.assertEqual("ready", supplement(self.root, path, "references", 5, self.panel)["state"])
 
     def test_compact_impact_points_to_individual_original_evidence(self):
         self.cli("project", "enable", "--storage", "sqlite")

@@ -38,7 +38,7 @@ def build_server(root: Path, query_cache=None):
     from mcp.server.mcpserver import Context, MCPServer
     from pydantic import PositiveInt, StringConstraints
 
-    from wsidx_core.cli import main as wsidx_main
+    from wsidx_core.cli import build_parser, main as wsidx_main
     from wsidx_core.query_cache import QueryCache, SAMPLE_SECONDS
     from wsidx_core.report import collect_records
     from wsidx_core.sqlite_store import cache_index_reads
@@ -47,6 +47,8 @@ def build_server(root: Path, query_cache=None):
     # Load the adapter for panel tools before the first request. The workflow
     # library itself stays independent of command implementations.
     import_module("wsidx_core.commands.panel")
+    # The server serves panel queries only. Each parse creates a fresh Namespace.
+    panel_parser = build_parser(include_tune=False, include_project=False)
 
     cache = query_cache if query_cache is not None else QueryCache("off")
     read_cache = None if cache.mode == "off" else cache
@@ -92,7 +94,7 @@ def build_server(root: Path, query_cache=None):
     def run_panel(*args: str):
         with cache_index_reads(read_cache), collect_records() as records:
             try:
-                code = wsidx_main([f"--root={root}", "panel", *args])
+                code = wsidx_main([f"--root={root}", "panel", *args], parser=panel_parser)
             except SystemExit:
                 code = 2
                 records.append({"rec": "error", "cmd": "panel", "exit_code": code,
@@ -191,6 +193,12 @@ def build_server(root: Path, query_cache=None):
             return respond(payload)
         if first["total"] != 1:
             payload["supplement"] = {"state": "needs-selection" if first["total"] else "not-found"}
+            return respond(payload)
+        if first.get("new_paths") == "not-checked":
+            payload["supplement"] = {
+                "state": "needs-selection",
+                "message": "索引内找到一项，新增路径尚未检查。确认所需文件后，请以其 target 作为 path 再查。",
+            }
             return respond(payload)
 
         [hit] = first["locations"]

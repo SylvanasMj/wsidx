@@ -188,12 +188,13 @@ def cmd_schema(args):
                           "工具只是把 `confirmed_by` **原样回显**（判据 N-9）✗✓",
           },
           "commands": [
-              {"name": "build", "args": ["--root DIR", "--force", "--content-cap-mb N"],
+              {"name": "build", "args": ["--force", "--content-cap-mb N"],
                "does": "遍历工作区，产出 manifest.jsonl(L0清单) + edges.jsonl(L2引用图) + meta.json(口径)"},
               {"name": "find", "args": ["<词>", "--limit N", "--kind doc|code|binary|other", "--content"],
-               "does": "默认查 path 与 head(摘要)；--content 才读正文（慢，且口径会变）。"
-                       "★ kind_of() 生成 doc/code/binary/other 四类；`--kind` 当前不做 choices 校验，"
-                       "任意其他字符串会被当作筛选值并返回 0 命中（不是参数错误）"},
+               "does": "默认查文件路径与摘要。--content 扩展至正文，--kind 可限定文件类别。"},
+              {"name": "context", "args": ["--limit N"], "does": "列出项目的入口、配置与测试线索。"},
+              {"name": "check", "args": ["<路径>", "--limit N", "--run PROGRAM ..."],
+               "does": "检查目标文件与关联测试，可执行指定的验证命令。"},
               {"name": "search", "args": ["<query>", "--all", "--scope PATH", "--field F", "--content", "--no-fuzzy", "--exact"],
                "does": "★ 只读 manifest 的 path/basename/head（正文需显式开启），返回 lexical candidate。"
                        "支持 exact → normalized → substring → fuzzy 分级，以及 ANY/ALL 联合搜索。"
@@ -643,13 +644,15 @@ def cli_contract():
             "failure_output": "argparse 参数错误写 usage 到 stderr，不产生 JSONL；进程退出码为 2"}
 
 
-def main(argv=None):
+def main(argv=None, *, parser=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     # Help and schema expose the full command set. Regular queries can use the
     # original parser without importing or constructing the optional panel.
     show_help = not argv or any(arg in ("-h", "--h", "--he", "--hel", "--help") for arg in argv)
-    ap = build_parser(include_panel=show_help or "panel" in argv, include_tune=show_help or "tune" in argv,
-                      include_project=show_help or "project" in argv)
+    ap = parser
+    if ap is None:
+        ap = build_parser(include_panel=show_help or "panel" in argv, include_tune=show_help or "tune" in argv,
+                          include_project=show_help or "project" in argv)
     args = ap.parse_args(argv)
     if not args.cmd:
         (ap if show_help else build_parser()).print_help()
