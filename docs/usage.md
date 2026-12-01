@@ -1,0 +1,238 @@
+# wsidx 使用手册
+
+发布版本 `1ffccb9e`。本版精炼面板与存储模块边界，支持 SQLite 局部维护时复用已核验的记录，并提供可选的 MCP 自适应查询缓存。
+
+`wsidx` 为指定工作区建立索引，可查询文件、正文、引用和改动影响。`context` 给出项目入口线索、配置和测试路径，`check` 检查当前文件，并可运行调用方指定的验证命令。
+
+## 安装与移动
+
+在克隆或解压后的目录中，用 Python 3.10 或更新版本运行。
+
+- `wsidx.py` 和 `wsidx.cmd` 是 Python 与 Windows 命令入口。
+- `wsidx_core/` 是运行模块，随入口一起复制。
+- `addons/pdf/` 含可选的 PDF 文字层读取依赖和 Python 3.10 配套依赖。Office、PDF 和 Python 导入分析可分别通过全局 `--disable-module` 停用。
+
+## 使用
+
+```powershell
+.\wsidx.cmd --root 'C:\path\to\workspace' build
+.\wsidx.cmd --root 'C:\path\to\workspace' context --task '配置加载'
+.\wsidx.cmd --root 'C:\path\to\workspace' refs 'src\module.py'
+.\wsidx.cmd --root 'C:\path\to\workspace' check 'src\module.py'
+.\wsidx.cmd --root 'C:\path\to\workspace' schema
+```
+
+也可以调用 `python wsidx.py --root <目标目录> <命令>`。Windows 启动器支持用 `WSIDX_PYTHON` 指定解释器。
+
+索引位于目标工作区的 `.wsidx/`。已有的单文件版索引可以继续查询。在目标工作区执行 `ensure --rebuild` 可按当前版本更新索引。`check` 的关联文件以现有索引为依据，`--run` 接受外部验证程序及其参数。
+
+同一目录的 `build`、`ensure --rebuild`、`panel maintain` 和项目索引更新共用写入锁。已有写入时，另一个写入请求会报告忙碌。查询仍可读取已发布的代际。
+
+`context` 会读取展示的 `package.json` 和 `pyproject.toml` 中声明的入口和脚本。TOML 提取使用 Python 3.11 及以上自带的解析器。`check` 按需读取入边。验证命令能生成 JUnit XML 时，可在 `--run` 前指定 `--junit-report <路径>` 来核验本次测试执行。
+
+## 总面板和子面板
+
+把项目根作为总面板，用 `panel register` 登记子目录。子面板能继续登记下一级。面板 ID 用 `/` 表示层级，登记的目录相对于直属父面板。构建时，每个面板只处理自己的文件，已登记的子目录由子面板维护。
+
+下面的例子使用 `backend/login` 和 `frontend` 两个已有目录。
+
+```powershell
+$entry = '.\wsidx.cmd'
+$project = 'C:\path\to\workspace'
+& $entry --root $project panel register 后端 backend
+& $entry --root $project panel register 后端/登录 login --topic 登录
+& $entry --root $project panel register 前端 frontend --depends-on 后端/登录
+
+foreach ($directory in @($project, "$project\backend", "$project\backend\login", "$project\frontend")) {
+    & $entry --root $directory panel maintain
+}
+
+& $entry --root $project panel list
+& $entry --root $project panel ask context --to 后端/登录
+& $entry --root $project panel ask search '登录配置' --topic 登录
+& $entry --root $project panel ask check '后端/登录:config.py'
+```
+
+`panel ask` 支持 `context`、`search`、`refs` 和 `check`。文件查询可直接给总面板相对路径，或用 `面板ID:文件路径` 精确指定。任务词可以按登记的名称和主题路由。`--all` 显式查询整棵树，`search --content` 读取命中面板的正文。AI 可以通过 `schema` 读取实际参数和调用流程。
+
+`refs` 和 `check` 会查看沿路上级面板已发布的路径和模块名证据，也会查显式依赖目标面板的直接关联方。JavaScript 和 TypeScript 相对导入省略扩展名时，可回查同路径文件和目录入口。Python 分析模块也能收录可以从字符串字面量确定模块名的 `importlib.import_module` 调用。跨面板结果会带面板、文件、行号和原文，并标为候选。`check` 会从候选文件继续找该面板里的相关测试。用 `--local` 只查已路由的面板。实际执行测试可在对应目录调用 `wsidx check --run`。
+
+已有面板索引可直接读取。要补入字面量动态导入的证据，运行源文件所属子面板的 `panel maintain`。它会根据分析版本按需重建。
+
+`panel maintain` 只检查当前面板，按需增量发布。加 `--interval 300` 可在前台每隔五分钟检查一次，按 Ctrl+C 结束。总面板查询时读取各子面板已经发布的代际。`panel list` 显示范围、代际和可用状态。查询中的 `partial` 提醒调用方查看未完成的路由，`row.panel` 标明每条结果的来源。
+
+登记保存在直属父面板的 `.wsidx/panels.json`。`panel unregister 后端/登录` 删除登记，父面板下次维护时按普通目录处理该路径。仅打包普通命令时可以省略 `wsidx_core/commands/panel.py`。构建核心依然按现有登记划定文件范围。
+
+### 精确查询和按需展开
+
+`search --exact` 按完整文件名或相对路径匹配，忽略大小写。用 `--to` 指定子面板后，可以用文件名列出所有同名路径。用 `面板ID:相对路径` 或总面板下的相对路径，可以直接定位到指定文件。JSONL 从清单定位文件，SQLite 用路径和文件名索引直接定位。已有 JSONL 索引可继续读取。
+
+`panel ask search` 和 `panel ask refs` 可加 `--compact` 返回简明首屏，默认每个面板最多显示 10 条。首屏给出来源面板、`generation_id`、时效探针和截断状态。普通查询默认返回完整记录。引用首屏的 `cross_panel=deferred` 表示跨面板候选尚待查询。
+
+```powershell
+& $entry --root $project panel ask search 'config.py' --to 后端/登录 --exact --compact
+& $entry --root $project panel ask refs '后端/登录:config.py' --compact
+& $entry --root $project panel expand refs '后端/登录:config.py' --generation $generation
+& $entry --root $project panel expand cross '后端/登录:config.py' --generation $generation
+& $entry --root $project panel expand audit 后端/登录 --generation $generation
+```
+
+`$generation` 取自首屏对应 `routes` 项的 `generation_id`。展开引用返回存档的原文和位置。跨面板展开锁定目标代际，并在读取时分别锁定和报告各来源面板的代际。审计展开给出覆盖范围、排除项和错误样例，并用当前文件复查该代的时效。代际已不可用或面板边界已变时，工具会返回明确状态。旧平铺索引的 `generation_id` 为空，仍可查询首屏。
+
+日常定位可选 `--brief`。精确文件查询返回每个面板的 `paths`。引用查询返回 `references` 里的路径、行号、关系类型和 `item`。用同一个 `routes[]` 对象的 `target`、`generation_id` 和所选 `item` 展开单条关系。需要其中一处原文时再给出 `--occurrence`。关系和出现位置都从 1 编号。
+
+```powershell
+& $entry --root $project panel ask search 'config.py' --to 后端/登录 --exact --brief --limit 1
+& $entry --root $project panel ask refs '后端/登录:config.py' --brief --limit 5
+& $entry --root $project panel expand refs '后端/登录:config.py' --generation $generation --item 5 --occurrence 2
+```
+
+`--item` 选定一条关系。省略 `--occurrence` 会交付该关系的全部已存原文。简报仅在存在截断、歧义、时效异常或不完整覆盖时带上相应标记。引用中的 `verification_state` 省略时表示 `verified`。`cross_panel=deferred` 提示可另取跨面板候选。查询失败会返回完整的状态和错误信息。完整审计仍由 `panel expand audit` 读取。
+
+`panel expand refs` 和 `refs --occurrences` 返回同一关系的首条原文及 `additional_occurrences`。`count` 仍按出现次数计数，查询的 `--limit` 按关系条数计数。只有计数的旧记录会报告 `occurrences_complete=false`，用新版建库后可补齐原文。Python 导入分析可还原 `sys.path.insert(0, str(Path(__file__).resolve().parents[n]))` 这种脚本内声明的路径，候选目标仍来自当前索引的文件范围。
+
+使用 JSONL 时，每代完整索引先写入独立目录，完成后切换 `CURRENT.json`。已开始的查询可以继续读取原来的一代，简明首屏也可按原代际展开。每代保存文件清单、关系和查找数据，项目源文件留在原处。历史代际保留在 `.wsidx/generations/`，因此多次发布会增加占用。
+
+
+### 可选的只读 MCP 插件
+
+`addons/mcp/` 通过本地标准输入输出接入支持 MCP 的 AI 客户端。安装到独立的 Python 环境，启动时用 `--root` 指向已建索引的工作区或总面板。子面板按各自的 JSONL 或 SQLite 索引应答。
+
+```powershell
+$wsidxPython = (Get-Command python).Source
+$mcpAddon = Join-Path (Get-Location) 'addons/mcp'
+$mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
+& $wsidxPython -m venv $mcpEnv
+& (Join-Path $mcpEnv 'Scripts\python.exe') -m pip install -r (Join-Path $mcpAddon 'requirements.txt')
+```
+
+在客户端的 stdio 服务器设置中填写虚拟环境解释器及参数。将工作区路径换成要查询的总面板目录。
+
+```json
+{
+  "command": "C:\\path\\to\\wsidx-mcp\\Scripts\\python.exe",
+  "args": ["-B", "C:\\path\\to\\wsidx\\addons\\mcp\\wsidx_mcp.py", "--root", "C:\\path\\to\\workspace"]
+}
+```
+
+- `workspace_overview()` 列出面板。给出 `panel` 可看该面板的目录和项目入口，`.` 表示根面板。
+- `find_file(path)` 精确查文件。裸文件名查已登记的整棵树，可用 `panel` 限定面板。相对路径按目录归属路由。`format="brief"` 返回简报。
+- `find_references(target)` 返回简明入边，优先用 `面板ID:相对路径` 指定目标。`format="brief"` 为每条引用给出展开编号。
+- `expand_evidence(target, generation, view)` 用首屏的 `routes[].generation_id` 展开。`refs` 看原文，可传 `item` 和 `occurrence` 精确到一处。`cross` 看跨面板候选，`audit` 看索引覆盖和时效。`audit` 的目标用面板 ID。
+- `workspace_workflow(query, search, include, limit)` 为定位任务选择读法，并按请求补查引用或两层影响。路径模式也可用 `path`。使用 `enabled_tools` 的客户端需要把 `workspace_workflow` 加入允许列表。
+- `query_cache_status()` 查看本 MCP 进程的档位、缓存估算字节数、命中和代际失效次数。使用工具允许列表的客户端可单独允许它。
+
+前四个工具的 `exit_code` 和 `records` 沿用 CLI 口径。关注 `partial`、`truncated`、`stale_probe` 和 `cross_panel`，并按需展开。SQLite 面板提交更新后，旧凭证需要重新查询。需要普通命令时可只打包 CLI 和核心目录。
+
+#### 组合查询
+
+接手项目时可以先用 `workspace_overview(panel=".")` 看入口和测试，再按眼下的问题选择查询。改动范围由 Git 核对，行为由项目自己的测试验证。
+
+| 需求 | 读法 |
+| --- | --- |
+| 确认已知相对路径或 `面板ID:路径` | 直接核对磁盘路径 |
+| 精确查同名文件 | 查现有 SQLite 文件名索引或 JSONL 面板。索引缺失、未找到或检测到过期时核对磁盘 |
+| 定位固定文本 | `search="literal"` 调用 `rg`，返回文件和行号。此项需要 `rg` 在 PATH 中 |
+| 查看引用或改动影响 | `include="references"` 或 `include="impact"` 复用 wsidx 关系索引。需要先确定一个文件 |
+
+`workspace_workflow(query="src/pricing.py")` 只返回 `primary`，不启动关系查询。已选中同名文件时可用具体路径继续。索引命中的文件名结果以已发布清单为依据。
+
+`workspace_workflow(query="src/pricing.py", include="impact")` 先发一条含路径的 MCP 进度，再在同一次调用的 `supplement` 中返回一、二跳位置、有变化的现场检查状态等。跨面板线索会标成 `candidate`。关系索引过期、缺目标或查询中途换代时，`supplement.state` 指明问题，`primary` 仍可用。支持 MCP 进度的客户端可以提前显示路径。
+
+已经知道要检查哪条链时，用 `workspace_workflow(path="src/pricing.py", include="impact", via="src/checkout.py")`。`via` 是同一面板内直接引用目标的路径，查询只沿这条直接引用继续向外查一层，跨面板证据可另行展开。`graph_access` 给出参与计算的目标和关系数。结果的 `item` 与同代普通引用查询共用编号。
+
+对当前不显示 MCP 进度的 Codex，可以把同一已知路径的纯定位调用和需要的补充调用放进一个并行批次。两个结果分别完成，在原任务中使用。查询复用已发布索引，项目实时更新可单独开启。
+
+需要查看某处原文时，从 `supplement.reference_page` 取 `target` 和 `generation_id`，从该引用或直接影响项取 `item`，调用 `expand_evidence`。可再给 `occurrence` 只读一个位置。间接影响项的 `via` 指出应该进一步核对的中间文件。
+
+#### MCP 查询缓存
+
+MCP 额外查询缓存默认关闭。频繁重复查询时，可在启动参数追加 `--query-cache auto` 或以 MiB 为单位的上限 `16`、`32`、`64`、`128`。同一 MCP 进程里的面板共用预算。自动档从 16 MiB 起步，需要保留更多有复用价值的数据时才升档，所有数字档也会随当前可用内存下调。Windows 与 Linux 可自动探测内存。
+
+缓存按近期复用次数、读索引时省下的时间、缓存准备开销和实际占用大小分配，复用的是当前 SQLite 代际的引用、影响关系或抽查清单。查询依旧实时比对抽查文件和需核验的目标。发布新代际后，读到该代际的那次查询就会淘汰该 SQLite 库的旧缓存。后台维护的 `project start --cache` 是单独的设置。
+
+每秒检测一次系统可用物理内存。预算取设置上限、总内存的约 0.25% 和当前可用内存的 2% 之间的最小值，再向下取档。可用内存低于 1.5 GiB 时清空额外缓存，连续采到两次同一较高上限后恢复。档位是预算，进程实际使用量可通过 `query_cache_status` 查看。
+
+## 项目级局部更新
+
+`project enable` 为所选根目录建立基线，并把更新模式记在 `.wsidx/project-update.json`。项目也可以是已登记的一个子面板。
+
+```powershell
+& $entry --root $project project enable
+& $entry --root $project project update 'src/config.py'
+& $entry --root $project project status
+& $entry --root $project project watch
+```
+
+手动更新接收已知路径。新增传新路径，删除传旧路径，重命名同时传两端。`project update --reconcile` 核验整个项目并重建维护基线，适用于缺少完整改动清单、目录迁移、旧基线损坏等情况。
+
+已知整个目录被移动时，可以把原目录和新目录一起传给 `project update`。工具只枚举该新目录，结合旧清单移除旧路径，并继续核验受影响的引用。
+
+Windows 项目可独立开启后台维护。首次启动会自动建立或核验基线，后续等操作系统发来变化通知，再将短时间内的路径合成一批。一次将含有文件的目录移进项目时，后台会枚举该目录并补齐文件。监听期间没有变动时会等待通知。后台进程以低优先级运行，源文件读取使用单线程。
+
+```powershell
+& $entry --root $project project start --cache off
+& $entry --root $project project status
+& $entry --root $project project mode manual
+```
+
+`--cache light` 可保留一份小型的已解码维护记录，最多约 8 MiB，使用整份记录的校验。默认档 `--cache off` 关闭这项已解码缓存，SQLite 监听可复用上一批已经核验的记录。缓存档位按项目保存，切回手动并等监听结束后可以用 `project start --cache light` 更换档位。
+
+`project status` 的 `watching` 表示当前监听是否运行，`last_background` 给出后台最后记录的阶段、上次更新读取了多少文件、是否重新核验过基线和缓存命中情况。切回手动时，进行中的批次完成后退出。再次启动、通知丢失或范围规则变化时，后台会自动核验基线。
+
+Windows 上的 `project watch` 会选择实时模式并在当前进程监听实际目录通知。每次启动先核验一份连续基线。监听期间将事件合并为短批次，正常批次按路径处理。通知中断或范围规则变化时会报告并重新核验。可在另一个终端运行 `project mode manual` 停止监听，也可用 Ctrl+C 结束监听进程。`project status` 同时给出已选模式和监听是否运行。
+
+局部更新的 `audit` 列出正文读取及其字节数、核对路径、重新解析的来源、变更的清单和关系，以及存储层的写入结果。新增或改名会按文件名、K 编号、相对路径和 Python 模块定位受影响的解析位置。JSONL 发布完整快照，SQLite 在同一笔事务中提交本批变动。
+
+SQLite 项目默认以固定编码保存维护行。一次性局部更新核验维护记录内容和行边界。持续监听在同一 SQLite 连接上核对代际、文件状态和外部提交，条件匹配时复用上一批已验证的清单与维护记录。更换连接、发现其他连接写入或超过内存预算时，重新核验。复用预算按机器内存估算，上限 32 MiB。每次发布从当前记录生成旧版可读的校验值。旧库可按原方式更新，或用 `project update --reconcile` 建立采用固定编码的基线。
+
+关系更新会区分候选内容与链接数量。候选内容改变时复核涉及的候选组。链接数量改变时先比较同名候选的排序提示，只为实际变动的提示读取完整关系。`audit.relation_work` 分别记录评分数量、提示调整和用于判断的简要记录数量。
+
+Python 调用检查使用当前索引中的导入和参数证据。`needs-change` 表示原来能绑定参数的调用在新声明下绑定失败。`compatible` 表示调用参数能绑定，业务结果仍由项目测试验证。`review` 给出需要人工或 AI 继续核对的来源。工作区文件由开发者或调用方修改，后续实际改动进入自己的更新批次。
+
+精简打包可省略 `wsidx_core/commands/project.py`，普通构建、查询和已发布索引仍可使用。
+
+### SQLite 单库
+
+用 `project enable --storage sqlite` 为指定项目或子面板重建基线并切换存储。新项目默认建立 JSONL 索引。总面板可以在同一次查询中读取 SQLite 和 JSONL 子面板。切换某个子面板时，将 `--root` 指到它自己的目录。
+
+```powershell
+& $entry --root $project project enable --storage sqlite
+& $entry --root $project project status
+& $entry --root $project project update 'src/config.py'
+& $entry --root $project project start --cache light
+```
+
+单库使用 4 KiB 页。引用的起点、终点和类型存入查询键，返回证据时补回这三个字段。局部更新读取发生变化的来源和受影响的候选组。若目标内容或入边数改变，会重新评分受影响的同名候选组。每批将文件、引用、外部锚点和维护记录一起提交。`project status` 给出当前数据库路径。`audit.relation_work` 记录本批读取和评分的关系，`audit.storage_writes` 给出实际增删的记录数。后台遇到读写争用时保留批次并重试，`last_background.pending_commit_retries` 给出次数。
+
+`inventory_complete` 表示目录范围、文件清单和指纹已经核验。清单可信且锚点覆盖未受限时，遇到个别正文解码或提取失败也可以直接建 SQLite。此时 `baseline_integrity` 仍报告 `incomplete`，审计保留失败位置，局部更新会一直保留这些诊断，直到对应文件被修复或移除。
+
+切换存储时重建基线，正常按路径更新时复用当前库。监听启动或通知中断后会重新核验范围。手动全量构建也会在库内提交完整结果。已有 JSONL 快照保留。需要恢复兼容格式时，运行 `project enable --storage jsonl` 重建。旧版 `df8d19f5` 读取 SQLite 指针时会报格式不支持。
+
+单库每次提交生成一个查询凭证。`panel expand` 可以用当前凭证展开。同一面板再次提交后，旧单库凭证会提示重新运行 `panel ask`。已保存的 JSONL 代际仍可按原编号读取。只使用 JSONL 的部署可省略 `wsidx_core/sqlite_store.py`。
+
+## 本机调参
+
+AI 可从 `schema` 的 `tuning_workflow` 和 `tune status` 读到参数范围与当前档位。线程数控制并发文件读取和指纹检查，每批文件数控制每次提交的读取量。关系解析与索引发布仍保持顺序。默认是 1 个线程，每批 64 个文件。
+
+```powershell
+& $entry --root $project tune auto --workload build
+& $entry --root $project tune auto --workload reconcile
+```
+
+`tune auto` 在同卷的一份样本上测线程数，再测批次，最后将入选者与默认串行档复测。结果同时给出复测最快档和推荐档。可用 `--fixture DIR` 提供代表性样本，或用 `--files` 设定合成规模。项目初次启用和重新校准可测 `reconcile`，日常全范围维护可测 `clean`、`edit` 或 `add`。已知路径上的局部更新按变更范围处理。
+
+```powershell
+& $entry --root $project tune status
+& $entry --root $project tune run --workload edit --files 2500 --values 1 2 4 8 --repeats 4
+& $entry --root $project tune run --workload edit --files 2500 --vary io_batch_files --base-io-workers 4 --values 16 32 64 128
+& $entry --root $project panel maintain --io-workers 4 --io-batch-files 32
+```
+
+先测线程数，再把实测推荐的线程数填到下一轮的 `--base-io-workers`，固定它来比较批次。默认用合成样本，也可用 `--fixture DIR` 指定代表性的样本目录，复制其按忽略规则和面板边界纳入的普通文件。样本副本会添加一个校准文件。四种工作负载对应首次构建（`build`）、无改动检查（`clean`）、改一个同大小文件（`edit`）和新增文件（`add`）。
+
+每轮使用同卷的隔离副本，固定内容、分析模块、上限和旧代际，并轮换档位测试顺序。结果给出每次耗时、CPU 时间、峰值内存及与串行参考不同的产物。参与选择的档位须在每次测量通过证据对拍。与最快档相差 5% 以内时优先选用较少的线程和较小的批次。`--max-peak-mib` 可按实测峰值筛选档位。夹具复制结束后开始计时，结果反映复制后的磁盘缓存状态。
+
+加 `--apply` 会保存当轮验证通过的推荐，文件存于当前用户的本地状态目录。`build` 和 `ensure --rebuild` 共用构建档，`panel maintain` 读取维护档。`tune status` 显示档位和用于测量的工作负载。档位按本机、工作区、卷和 Python 运行环境匹配。可以用命令行覆盖档位，或用 `tune reset --scope maintain` 恢复维护默认值。
+
+精简打包时可省略 `wsidx_core/commands/tune.py`。手工传入执行参数的能力由执行模块提供。

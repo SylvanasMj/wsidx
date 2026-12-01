@@ -1,0 +1,529 @@
+"""Route reads through a panel tree and maintain one owner's index."""
+
+import math
+import re
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+from types import SimpleNamespace
+
+from wsidx_core.build_pipeline import analysis_profile, build_index, scan_workspace
+from wsidx_core.content_readers import AnalysisModules
+from wsidx_core.execution import add_execution_options, execution_for
+from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
+from wsidx_core.freshness import baseline_integrity, workspace_changes
+from wsidx_core.generation_store import generation_id_at, index_read_scope
+from wsidx_core.panel_access import (
+    INDEX_ERRORS, PanelRequestError, PanelTree, assert_owned, panel_snapshot, ready_panel,
+)
+from wsidx_core.panel_links import anchor_candidates, target_keys
+from wsidx_core.panel_views import brief_reply, brief_route, compact_reply, compact_route, reference_state
+from wsidx_core.panels import (
+    PanelBusyError, PanelConfigError, child_directory, panel_boundaries, panel_id, panel_lock, relative_path, update_mount,
+)
+from wsidx_core.report import collect_records, cover, emit
+from wsidx_core.store import IndexView, load_index
+from wsidx_core.workspace_scan import load_ignore
+
+
+PATH_COMMANDS = ("refs", "check")
+READ_COMMANDS = ("context", "search", *PATH_COMMANDS)
+EXPAND_VIEWS = ("refs", "cross", "audit")
+COMMAND_SCHEMA = {
+    "name": "panel", "args": ["register | unregister | list | ask | expand | maintain"],
+    "does": "从总面板发现、路由和合并子面板查询。每个面板维护自己的索引。",
+}
+WORKFLOW = {
+    "discover": ["panel", "list"],
+    "workspace_overview": ["panel", "ask", "context", "--to", "<panel id>"],
+    "task_files": ["panel", "ask", "search", "<keywords>", "--topic", "<registered topic>"],
+    "exact_file": ["panel", "ask", "search", "<filename>", "--to", "<panel id>", "--exact"],
+    "compact_file": ["panel", "ask", "search", "<filename>", "--to", "<panel id>", "--exact", "--compact"],
+    "brief_refs": ["panel", "ask", "refs", "<panel id>:<path>", "--brief", "--limit", "5"],
+    "expand_refs": ["panel", "expand", "refs", "<panel id>:<path>", "--generation", "<routes.generation_id>"],
+    "expand_ref_item": ["panel", "expand", "refs", "<routes.target>", "--generation", "<routes.generation_id>",
+                        "--item", "<references.item>", "--occurrence", "<位置编号>"],
+    "expand_cross": ["panel", "expand", "cross", "<panel id>:<path>", "--generation", "<routes.generation_id>"],
+    "expand_audit": ["panel", "expand", "audit", "<panel id>", "--generation", "<routes.generation_id>"],
+    "before_or_after_edit": ["panel", "ask", "check", "<panel id>:<workspace-relative path>"],
+    "maintenance": ["--root", "<child workspace>", "panel", "maintain"],
+    "responses": "routes 和 related_panels 报告所读代际及可用状态。row.panel 标明负责面板，"
+                 "row.record 保留原始查询记录。cross-candidate 和 candidate-check 供复核。",
+    "compact_response": "简明 search 或 refs 通过 routes 提供范围、代际和状态。"
+                        "cross_panel=deferred 表示跨面板候选待展开。"
+                        "expand 依据目标代际读取引用或审计。展开跨面板候选时为各来源分别锁定代际。",
+    "exit_codes": {"0": "查询完成或维护成功", "2": "路由、参数、数据范围或维护状态待处理",
+                   "4": "读取或执行失败，检查已返回的局部结果", "5": "直接查询的 check 发现问题"},
+}
+
+
+def add_panel_parser(sub):
+    panel = sub.add_parser("panel", help="分层控制面板和子面板的独立索引")
+    actions = panel.add_subparsers(dest="panel_action", required=True)
+    register = actions.add_parser("register", help="登记或更新子面板")
+    register.add_argument("id", help="面板 ID，例如 后端/登录")
+    register.add_argument("directory", help="相对直属父面板的目录")
+    register.add_argument("--topic", action="append", default=[], help="查询主题，可重复")
+    register.add_argument("--depends-on", action="append", default=[],
+                          help="依赖面板的完整 ID，可重复")
+    unregister = actions.add_parser("unregister", help="移除一条子面板登记，保留文件和索引")
+    unregister.add_argument("id", help="相对当前总面板的完整 ID")
+    actions.add_parser("list", help="列出层级和已发布索引状态")
+
+    ask = actions.add_parser("ask", help="把查询路由到相关面板")
+    ask.add_argument("command", choices=READ_COMMANDS)
+    ask.add_argument("query", nargs="?", help="任务词、相对路径或 面板ID:相对路径")
+    routes = ask.add_mutually_exclusive_group()
+    routes.add_argument("--to", action="append", help="指定完整面板 ID，可重复，. 表示根")
+    routes.add_argument("--topic", help="按登记的主题选择面板")
+    routes.add_argument("--all", action="store_true", help="查整个树")
+    ask.add_argument("--local", action="store_true", help="跳过跨面板候选")
+    ask.add_argument("--content", action="store_true", help="search 时读取选中面板的正文")
+    ask.add_argument("--exact", action="store_true", help="search 时只匹配完整文件名或相对路径")
+    summary = ask.add_mutually_exclusive_group()
+    summary.add_argument("--compact", action="store_true", help="search 或 refs 的简明首屏，跨面板引用按需展开")
+    summary.add_argument("--brief", action="store_true", help="精确 search 或 refs 的位置、展开编号和关键状态")
+    ask.add_argument("--limit", type=int, help="每个面板及其关联结果的展示上限")
+
+    expand = actions.add_parser("expand", help="从指定代际读取完整引用、跨面板候选或审计")
+    expand.add_argument("view", choices=EXPAND_VIEWS)
+    expand.add_argument("target", help="refs/cross 使用 面板ID:相对路径，audit 使用面板 ID")
+    expand.add_argument("--generation", required=True, help="首屏 routes 中的 generation_id")
+    expand.add_argument("--limit", type=int, default=50, help="引用及候选的显示上限")
+    expand.add_argument("--item", type=int, help="refs 中只展开指定编号的关系，从 1 开始")
+    expand.add_argument("--occurrence", type=int, help="在 --item 指定的关系内，只取指定位置的原文，从 1 开始")
+
+    maintain = actions.add_parser("maintain", help="检查并按需增量更新当前面板")
+    maintain.add_argument("--force", action="store_true", help="全量重建当前面板")
+    maintain.add_argument("--interval", type=float, help="前台循环检查的间隔秒数")
+    maintain.add_argument("--content-cap-mb", type=float, default=DEFAULT_CONTENT_CAP_MB)
+    add_execution_options(maintain)
+
+
+def _list(tree):
+    panels = list(tree.walk())
+    names = {panel.id.casefold() for panel in panels}
+    rows = []
+    for panel in panels:
+        status, _ = ready_panel(tree, panel)
+        rows.append({"rec": "row", **status, "parent": panel.parent,
+                     "topics": panel.topics, "depends_on": panel.depends_on,
+                     "unresolved_dependencies": [dep for dep in panel.depends_on
+                                                 if dep.casefold() not in names]})
+    partial = any(row["state"].startswith(("missing-", "unreadable-")) for row in rows)
+    emit({"rec": "meta", "cmd": "panel list", "root": str(tree.root), "panels": len(rows),
+          "freshness": "not-checked", "partial": partial})
+    for row in rows:
+        emit(row)
+    return 4 if partial else 0
+
+
+def _topic_matches(label, query):
+    if label.isascii():
+        return re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", query, re.ASCII) is not None
+    return label in query
+
+
+def _routes(tree, args):
+    query = args.query
+    is_path = args.command in PATH_COMMANDS or args.exact
+    if not query and args.command != "context":
+        raise PanelRequestError(f"{args.command} 需要查询参数")
+    if is_path:
+        if ":" in query:
+            if args.to or args.topic is not None or args.all:
+                raise PanelRequestError("面板限定路径请单独用作路由条件")
+            name, query = query.split(":", 1)
+            return [(tree.resolve(name), relative_path(query))], "qualified-path"
+        query = relative_path(query)
+        if query == "-":
+            raise PanelRequestError("请直接指定文件路径")
+    if args.to:
+        panels = list(dict.fromkeys(tree.resolve(name) for name in args.to))
+        return [(panel, query) for panel in panels], "explicit"
+    if args.all:
+        return [(panel, query) for panel in tree.walk()], "all"
+    if args.topic is not None or (not is_path and query):
+        text = (args.topic if args.topic is not None else query).strip().casefold()
+        panels = []
+        for panel in tree.walk():
+            labels = [panel.id.casefold(), panel.id.rsplit("/", 1)[-1].casefold(),
+                      *(topic.casefold() for topic in panel.topics)]
+            if text in labels or (args.topic is None and any(_topic_matches(x, text) for x in labels)):
+                panels.append((panel, query))
+        return panels, "topic"
+    if is_path:
+        return [tree.owner(query)], "workspace-path"
+    return [(tree.top, query)], "root"
+
+
+def _read(parser, dispatch, root, index, command, queries, limit, content=False, *,
+          exact_field=None, pinned_exact_target=False, reference_offset=0):
+    argv = ["--root", str(root), command, "--limit", str(limit)]
+    if command == "context":
+        if queries[0]:
+            argv.append(f"--task={queries[0]}")
+    else:
+        if content:
+            argv.append("--content")
+        if exact_field:
+            argv.extend(["--exact", "--field", exact_field])
+        argv.extend(["--", *queries])
+    parsed = parser.parse_args(argv)
+    parsed._pinned_index = index
+    if pinned_exact_target:
+        parsed._pinned_exact_target = True
+        parsed._reference_offset = reference_offset
+        parsed.occurrences = True
+    with collect_records() as records:
+        code = dispatch[command](parsed)
+    return code, records
+
+
+def _resolved_targets(command, records):
+    if command == "refs":
+        return [row["resolved"] for row in records if row.get("resolved")]
+    return [row["path"] for row in records if row.get("section") == "target"
+            and row.get("index_state") in ("unchanged", "changed", "unknown")]
+
+
+def _ancestor_targets(targets):
+    ancestors = defaultdict(list)
+    for pairs in targets.values():
+        for owner, path in pairs:
+            parent = owner.parent
+            while parent is not None:
+                ancestors[parent.casefold()].append((owner, path))
+                parent = (parent.rpartition("/")[0] or ".") if parent != "." else None
+    return ancestors
+
+
+def _cross_replies(tree, targets, command, limit, parser, dispatch, *, include_generation=False):
+    replies, snapshots = [], []
+    ancestors = _ancestor_targets(targets)
+    for panel in tree.walk():
+        related = {(owner, path): None for dependency in panel.depends_on
+                   for owner, path in targets.get(dependency.casefold(), ())}
+        declared = bool(related)
+        for item in ancestors.get(panel.id.casefold(), ()):
+            related.setdefault(item, panel.path)
+        if not related:
+            continue
+        by_token = defaultdict(list)
+        for (owner, path), ancestor_path in related.items():
+            for key in set(target_keys(owner.path, path, ancestor_path)):
+                by_token[key].append((owner.id, path))
+        status, active = ready_panel(tree, panel)
+        if active is None:
+            if declared or status["state"] != "unbuilt":
+                snapshots.append(status)
+            continue
+        index, meta = active
+        if include_generation:
+            status["generation_id"] = generation_id_at(index)
+            status["freshness"] = "not-checked"
+            if status["generation_id"] is None:
+                status["state"] = "legacy-unpinned"
+                snapshots.append(status)
+                continue
+        try:
+            candidates, truncated = ([], False) if meta.get("external_anchors") == 0 else (
+                anchor_candidates(index, panel.path, by_token, limit))
+            status.update(external_anchors_capped=meta.get("external_anchors_capped"),
+                          panel_anchor_revision=(meta.get("analysis_profile") or {}).get("panel_anchor_revision"),
+                          truncated=truncated, candidates_shown=len(candidates))
+            if not (declared or candidates or status["external_anchors_capped"]):
+                continue
+            replies.extend({"rec": "row", "section": "cross-candidate", "panel": panel.id,
+                            "record": row} for row in candidates)
+            if command == "check" and candidates:
+                root = tree.directory(panel)
+                paths = list(dict.fromkeys(relative_path(row["from"]) for row in candidates))
+                for path in paths:
+                    assert_owned(root, path, status["panel_boundaries"])
+                code, records = _read(parser, dispatch, root, index, "check", paths, limit)
+                status["check_exit_code"] = code
+                if code not in (0, 5):
+                    status["state"] = "query-error"
+                replies.extend({"rec": "row", "section": "candidate-check", "panel": panel.id,
+                                "verification_state": "candidate", "record": row} for row in records)
+        except INDEX_ERRORS as exc:
+            status.update(state="query-error", message=str(exc))
+        snapshots.append(status)
+    return replies, snapshots
+
+
+def _ask(tree, args, parser, dispatch):
+    compact = args.compact or args.brief
+    limit = args.limit if args.limit is not None else (10 if args.command == "context" or compact else 50)
+    if limit < 1:
+        raise PanelRequestError("--limit 必须为正整数")
+    if args.content and args.command != "search":
+        raise PanelRequestError("--content 适用于 search")
+    if args.exact and (args.command != "search" or args.content):
+        raise PanelRequestError("--exact 适用于按文件名或路径查询的 search")
+    if args.brief and args.command == "search" and not args.exact:
+        raise PanelRequestError("search --brief 需要 --exact")
+    if compact and args.command not in ("search", "refs"):
+        if args.brief:
+            raise PanelRequestError("--brief 适用于 search 或 refs")
+        raise PanelRequestError("--compact 适用于 search 或 refs")
+    routes, route_by = _routes(tree, args)
+    replies, snapshots, targets = [], [], defaultdict(list)
+    issues = False
+    for panel, query in routes:
+        status, active = ready_panel(tree, panel)
+        snapshots.append(status)
+        if active is None:
+            continue
+        index, _ = active
+        if compact:
+            status["generation_id"] = generation_id_at(index)
+        try:
+            root = tree.directory(panel)
+            exact_field = None
+            if args.exact:
+                exact_field = "path" if (route_by in ("qualified-path", "workspace-path") or "/" in query) else "basename"
+            if args.command in PATH_COMMANDS or exact_field == "path":
+                assert_owned(root, query, status["panel_boundaries"])
+            code, records = _read(parser, dispatch, root, index, args.command, [query], limit, args.content,
+                                  exact_field=exact_field)
+            status["exit_code"] = code
+            if code not in (0, 5):
+                status["state"] = "query-error"
+            issues |= code == 5
+            if args.command in PATH_COMMANDS and not args.local:
+                for path in _resolved_targets(args.command, records):
+                    targets[panel.id.casefold()].append((panel, path))
+            replies.extend({"rec": "row", "section": "reply", "panel": panel.id, "record": row}
+                           for row in records)
+        except PanelRequestError as exc:
+            status.update(state="invalid-query", message=str(exc))
+        except INDEX_ERRORS as exc:
+            status.update(state="query-error", message=str(exc))
+
+    cross, related = (_cross_replies(tree, targets, args.command, limit, parser, dispatch)
+                      if targets and not compact else ([], []))
+    failures = {status["state"] for status in snapshots + related if status["state"] != "ready"}
+    failures.update(state for state, _ in tree.errors.values())
+    partial = bool(failures)
+    summary = {}
+    if compact:
+        snapshots, replies = compact_reply(args.command, snapshots, replies)
+        pinned = {route["panel"].casefold() for route in snapshots if route.get("generation_id")}
+        cross_state = "deferred" if pinned.intersection(targets) else ("unavailable" if targets else "not-queried")
+        if args.brief and not partial and routes:
+            emit(brief_reply(args.command, snapshots, replies, cross_state))
+            return 0
+        summary = {"format": "compact", "cross_panel": cross_state, "expand_views": EXPAND_VIEWS if pinned else []}
+    emit({"rec": "meta", "cmd": "panel ask", "command": args.command, "query": args.query,
+          "route_by": route_by, "routes": snapshots, "related_panels": related,
+          "route_errors": [{"panel": panel, "state": state, "message": message}
+                           for panel, (state, message) in tree.errors.items()],
+          "partial": partial, "matched": bool(routes),
+          **summary,
+          **({"hint": ["panel", "list"]} if not routes else {})})
+    for row in replies + cross:
+        emit(row)
+    if failures.intersection(("query-error", "unreadable-index", "unreadable-registry")):
+        return 4
+    return 2 if partial or not routes else (5 if issues else 0)
+
+
+def _selected_evidence(record, item, occurrence):
+    positions = (record, *record.get("additional_occurrences", ()))
+    indexed = enumerate(positions, 1)
+    if occurrence is not None:
+        if occurrence > record["count"]:
+            raise PanelRequestError(f"位置编号 {occurrence} 超出该关系的 {record['count']} 个位置")
+        if occurrence > len(positions):
+            raise PanelRequestError(f"索引未保存位置 {occurrence} 的原文，重建后可补齐")
+        indexed = ((occurrence, positions[occurrence - 1]),)
+    fields = ("line", "snippet", "token_literal", "token_offset", "column")
+    return {"rec": "row", "item": item, "path": record["path"], "form": record["form"],
+            "count": record["count"], "occurrences_complete": record["occurrences_complete"],
+            **reference_state(record),
+            "occurrences": [{"occurrence": index, **{key: row[key] for key in fields if row.get(key) is not None}}
+                            for index, row in indexed]}
+
+
+def _expand(tree, args, parser, dispatch):
+    if args.limit < 1:
+        raise PanelRequestError("--limit 必须为正整数")
+    if args.item is not None and (args.view != "refs" or args.item < 1):
+        raise PanelRequestError("--item 只适用于 refs，并且必须为正整数")
+    if args.occurrence is not None and (args.item is None or args.occurrence < 1):
+        raise PanelRequestError("--occurrence 需要 --item，并且必须为正整数")
+    name, separator, path = args.target.partition(":")
+    if args.view == "audit":
+        if separator:
+            raise PanelRequestError("audit 需要面板 ID")
+    elif not separator:
+        raise PanelRequestError("展开引用需要 面板ID:相对路径")
+    else:
+        path = relative_path(path)
+    panel = tree.resolve(name)
+    root = tree.directory(panel)
+    status, active = ready_panel(tree, panel, args.generation)
+    status["generation_id"] = args.generation
+    header = {"rec": "meta", "cmd": "panel expand", "view": args.view, "routes": [status]}
+    if active is None:
+        emit({**header, "partial": True})
+        return 4 if status["state"] == "unreadable-index" else 2
+    index, meta = active
+    if args.view == "audit":
+        view = IndexView(meta, None, None, str(root), index)
+        audit = cover(view, "panel expand", ["manifest"], meta.get("files", 0))
+        emit({**audit, **header, "partial": False})
+        return 0
+
+    assert_owned(root, path, status["panel_boundaries"])
+    if args.view == "refs":
+        limit, offset = (1, args.item - 1) if args.item is not None else (args.limit, 0)
+        code, records = _read(parser, dispatch, root, index, "refs", [path], limit, pinned_exact_target=True,
+                              reference_offset=offset)
+        query_meta = next((record for record in records if record["rec"] == "meta"), {})
+        if code == 0 and query_meta.get("resolved") != path:
+            raise PanelRequestError("该路径不在指定代际内，请使用首屏返回的完整相对路径")
+        if code == 0 and args.item is not None:
+            record = next((row for row in records if row["rec"] == "row"), None)
+            if record is None:
+                total = query_meta.get("total_before_limit", 0)
+                raise PanelRequestError(f"关系编号 {args.item} 超出该目标的 {total} 条关系")
+            evidence = _selected_evidence(record, args.item, args.occurrence)
+            emit({"rec": "meta", "format": "brief", "target": f"{panel.id}:{path}", "partial": False,
+                  "routes": [brief_route(compact_route(status, query_meta))]})
+            emit(evidence)
+            return 0
+        emit({**header, "routes": [compact_route(status, query_meta)], "target": path, "partial": code != 0})
+        for record in records:
+            if record["rec"] != "meta":
+                emit({"rec": "row", "section": "reply", "panel": panel.id, "record": record})
+        return code
+
+    manifest, _, _ = load_index(SimpleNamespace(root=str(root)), need_edges=False, index_path=index)
+    if not any(record["path"] == path for record in manifest):
+        raise PanelRequestError("该路径不在指定代际内，请使用首屏返回的完整相对路径")
+    rows, related = _cross_replies(tree, {panel.id.casefold(): [(panel, path)]}, "refs",
+                                   args.limit, parser, dispatch, include_generation=True)
+    failures = {source["state"] for source in related if source["state"] != "ready"}
+    failures.update(state for state, _ in tree.errors.values())
+    emit({**header, "target": path, "related_panels": related, "partial": bool(failures),
+          "route_errors": [{"panel": owner, "state": state, "message": message}
+                           for owner, (state, message) in tree.errors.items()]})
+    for row in rows:
+        emit(row)
+    if failures.intersection(("query-error", "unreadable-index", "unreadable-registry")):
+        return 4
+    return 2 if failures else 0
+
+
+def _maintain_once(root, args, force):
+    boundaries = panel_boundaries(root)
+    patterns = load_ignore(root)
+    meta = {}
+    scan = None
+    reason = "force" if force else "unbuilt"
+    if not force:
+        try:
+            index, meta, reason = panel_snapshot(root, boundaries)
+        except INDEX_ERRORS:
+            reason = "unreadable-index"
+    header = {"rec": "meta", "cmd": "panel maintain", "root": str(root),
+              "panel_boundaries": boundaries, "generation_before": meta.get("generation")}
+    modules = AnalysisModules(args.disable_module)
+    execution = execution_for(args, "maintain")
+    if reason == "ready":
+        profile = analysis_profile(args.content_cap_mb, modules, boundaries, panel_anchors=True)
+        if profile != meta.get("analysis_profile"):
+            reason = "profile-changed"
+        elif patterns != (meta.get("coverage") or {}).get("ignore_patterns"):
+            reason = "ignore-changed"
+        else:
+            scan = scan_workspace(str(root), patterns, boundaries)
+            manifest, _, _ = load_index(SimpleNamespace(root=str(root)), need_edges=False, index_path=index)
+            changes = workspace_changes(str(root), manifest, scan["files"], execution)
+            changed = bool(changes["changed"] or changes["missing"] or changes["new"])
+            if scan["diagnostics"]["enumeration_errors"] or not changed:
+                unknown = (changes["unknown"] or scan["diagnostics"]["enumeration_errors"]
+                           or baseline_integrity(meta) != "complete")
+                emit({**header, "state": "unknown" if unknown else "consistent", "rebuilt": False,
+                      "generation": meta.get("generation"),
+                      "changes": {key: len(paths) for key, paths in changes.items()},
+                      "enumeration_errors": len(scan["diagnostics"]["enumeration_errors"])})
+                return 2 if unknown else 0
+            reason = "workspace-changed"
+    result = build_index(
+        root, content_cap_mb=args.content_cap_mb, modules=modules, boundaries=boundaries,
+        incremental=reason in ("ignore-changed", "workspace-changed"),
+        workspace_scan=scan, panel_anchors=True, execution=execution,
+        recover_storage=force,
+    )
+    published = result.meta
+    emit({**header, "state": "rebuilt", "reason": reason, "rebuilt": True,
+          "generation": published.get("generation"), "incremental": published.get("incremental"),
+          "baseline_integrity": baseline_integrity(published)})
+    for row in result.records:
+        emit({"rec": "row", "section": "build", "record": row})
+    return 0
+
+
+def _maintain(root, args):
+    for flag, value in (("--interval", args.interval), ("--content-cap-mb", args.content_cap_mb)):
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            raise PanelRequestError(f"{flag} 必须为正的有限值")
+    try:
+        force = args.force
+        while True:
+            try:
+                with panel_lock(root), index_read_scope():
+                    code = _maintain_once(root, args, force)
+                force = False
+            except PanelBusyError as exc:
+                emit({"rec": "meta", "cmd": "panel maintain", "root": str(root),
+                      "state": "busy", "rebuilt": False, "message": str(exc)})
+                code = 2
+            if args.interval is None:
+                return code
+            sys.stdout.flush()
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+def cmd_panel(args, parser, dispatch):
+    root = Path(args.root).resolve()
+    action = args.panel_action
+    try:
+        if not root.is_dir():
+            raise PanelRequestError(f"工作区目录不可用：{root}")
+        tree = PanelTree(root)
+        if action == "ask":
+            return _ask(tree, args, parser, dispatch)
+        if action == "expand":
+            return _expand(tree, args, parser, dispatch)
+        if action == "list":
+            return _list(tree)
+        if action == "maintain":
+            return _maintain(root, args)
+        name = panel_id(args.id)
+        if name == ".":
+            raise PanelRequestError("请选择一个子面板")
+        parent, _, leaf = name.rpartition("/")
+        owner = tree.resolve(parent or ".")
+        if owner != tree.top:
+            child_directory(root, owner.path)
+        if action == "register":
+            if name.casefold() in {item.strip().casefold() for item in args.depends_on}:
+                raise PanelRequestError("面板依赖需要指向其他面板")
+            update_mount(tree.directory(owner), leaf, args.directory, args.topic, args.depends_on)
+        else:
+            update_mount(tree.directory(owner), leaf)
+        emit({"rec": "meta", "cmd": f"panel {action}", "panel": name, "parent": owner.id,
+              "root": str(root), "ok": True})
+        return 0
+    except (PanelBusyError, PanelConfigError, PanelRequestError, FileNotFoundError, NotADirectoryError) as exc:
+        emit({"rec": "meta", "cmd": f"panel {action}", "root": str(root), "ok": False,
+              "message": str(exc), "exit_code": 2})
+        return 2

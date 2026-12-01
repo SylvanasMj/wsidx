@@ -1,0 +1,211 @@
+"""Project orientation and live checks against a pinned index generation."""
+
+from collections import Counter, defaultdict
+from heapq import nsmallest
+from os.path import abspath
+from pathlib import Path
+
+from wsidx_core.content_profile import node_type_of
+from wsidx_core.edge_access import EDGE_FILE, IncomingEdgeIndex, scan_edges
+from wsidx_core.generation_store import close_index_reads, is_sqlite_index
+from wsidx_core.graph import related_paths, verified_python_import
+from wsidx_core.lookup import resolve_candidates
+from wsidx_core.project_sources import live_check
+from wsidx_core.report import cover, emit
+from wsidx_core.store import IndexView, index_dir, load_index
+
+
+PROJECT_FILES = {
+    "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pytest.ini",
+    "package.json", "tsconfig.json", "cargo.toml", "go.mod", "pom.xml",
+    "build.gradle", "build.gradle.kts", "makefile", "dockerfile",
+    "compose.yaml", "compose.yml", "docker-compose.yml",
+}
+ENTRY_NAMES = {"__main__.py", "main.py", "main.go", "main.rs", "main.ts",
+               "main.js", "index.js", "index.ts"}
+
+
+def cmd_context(args):
+    from wsidx_core.project_metadata import read_project_declarations
+
+    selected = index_dir(args)
+    if is_sqlite_index(selected):
+        manifest = selected.context_manifest()
+        meta = IndexView(selected.meta, None, [], abspath(args.root), selected)
+        probe_manifest = None
+    else:
+        idx = load_index(args, need_edges=False, index_path=selected)
+        if not idx:
+            return 2
+        manifest, _, meta = idx
+        probe_manifest = manifest
+    directories = Counter()
+    kinds = Counter()
+    groups = defaultdict(list)
+    paths = {record["path"] for record in manifest}
+    root = Path(meta.root).resolve()
+    for record in manifest:
+        path = record["path"]
+        directories[path.partition("/")[0] if "/" in path else "."] += 1
+        kinds[record["kind"]] += 1
+        name = path.rsplit("/", 1)[-1].lower()
+        if record["kind"] == "code" and node_type_of(path)[0] == "test":
+            role = "test-path"
+        elif name in PROJECT_FILES or name.endswith((".sln", ".csproj")):
+            role = "project-file"
+        elif name in ENTRY_NAMES or (name.endswith((".cmd", ".bat")) and path[:-4] + ".py" in paths):
+            role = "entry-name"
+        elif record["kind"] == "doc":
+            role = "document"
+        else:
+            continue
+        groups[role].append(record)
+
+    sections = [{"section": "directory", "known": len(directories)}]
+    rows = [{"rec": "row", "section": "directory", "path": name, "files": count}
+            for name, count in sorted(directories.items(), key=lambda item: (-item[1], item[0]))[:args.limit]]
+    forms = ["manifest:path", "manifest:kind", "manifest:head"]
+    for role in ("project-file", "entry-name", "test-path", "document"):
+        records = groups[role]
+        sections.append({"section": role, "known": len(records)})
+        top = nsmallest(args.limit, records, key=lambda item: (item["path"].count("/"), item["path"]))
+        for record in top:
+            path = record["path"]
+            row = {"rec": "row", "section": role, "path": path,
+                   "head": record.get("head", ""), "basis": "indexed-name-and-kind"}
+            if role == "project-file":
+                declarations = read_project_declarations(root, path, paths, args.limit)
+                if declarations is not None:
+                    row["declared"] = declarations
+            rows.append(row)
+    total = sum(section["known"] for section in sections)
+    next_queries = {
+        "reference_lookup": ["refs", "<workspace-relative path>"],
+        "before_or_after_edit": ["check", "<workspace-relative path>"],
+    }
+    if args.task:
+        next_queries["task_files"] = ["focus", args.task]
+        next_queries["task_text"] = ["search", args.task, "--content"]
+    if any(row.get("declared", {}).get("state") == "read" for row in rows):
+        forms.append("live-project-manifest-declarations")
+    emit(cover(meta, "context", forms, len(rows), {
+        "files_by_kind": dict(kinds), "sections": sections, "next_queries": next_queries,
+    }, total=total, man=probe_manifest))
+    for row in rows:
+        emit(row)
+    return 0
+
+
+def _resolve_input(root, manifest, records, given):
+    try:
+        path = (root / given).resolve().relative_to(root).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return {"state": "invalid-path", "input": given}
+    if path == ".":
+        return {"state": "invalid-path", "input": given}
+    if path in records or (root / path).exists():
+        return {"path": path}
+    if "/" not in path:
+        match = resolve_candidates(manifest, path)
+        if match["ambiguous"]:
+            return {"state": "ambiguous-path", "input": given, "candidates": match["candidates"]}
+        if match["path"]:
+            return {"path": match["path"]}
+    return {"path": path}
+
+
+def _indexed_relations(meta, seeds, depth):
+    if not seeds:
+        return {}, {"mode": "no-targets", "edges_read": 0}
+    if is_sqlite_index(meta.index_dir):
+        def load():
+            access = {"mode": "sqlite", "targets_read": 0, "edges_read": 0}
+
+            def query(target):
+                access["targets_read"] += 1
+                for edge in meta.index_dir.edges(target):
+                    access["edges_read"] += 1
+                    yield edge
+
+            return related_paths(query, seeds, depth), access
+
+        related, access = meta.index_dir.cached("related", (tuple(sorted(seeds)), depth), load)
+        return related, dict(access)
+    edge_file = Path(meta.index_dir) / EDGE_FILE
+    if not edge_file.is_file():
+        return {}, {"mode": "no-edges", "edges_read": 0}
+    try:
+        with edge_file.open("rb") as stream:
+            lookup = IncomingEdgeIndex(meta.index_dir, stream,
+                                       expected_rows=meta.get("edges"), validate_ranges=True)
+            related = related_paths(lookup.for_target, seeds, depth)
+            return related, {"mode": "index", "targets_read": lookup.targets_read,
+                             "edges_read": lookup.edges_read, "edge_bytes_read": lookup.edge_bytes_read}
+    except (OSError, TypeError, ValueError) as exc:
+        fallback_reason = f"{type(exc).__name__}: {exc}"
+    incoming = defaultdict(list)
+    edges_read = 0
+    for edge in scan_edges(meta.index_dir):
+        edges_read += 1
+        if edge["to"] in seeds or verified_python_import(edge):
+            incoming[edge["to"]].append(edge)
+    related = related_paths(lambda target: incoming.get(target, ()), seeds, depth)
+    return related, {"mode": "scan-fallback", "edges_read": edges_read,
+                     "fallback_reason": fallback_reason}
+
+
+def cmd_check(args):
+    idx = load_index(args, need_edges=False)
+    if not idx:
+        return 2
+    manifest, _, meta = idx
+    root = Path(meta.root).resolve()
+    records = {record["path"]: record for record in manifest}
+    seeds = {}
+    inputs = []
+    for given in args.paths:
+        resolution = _resolve_input(root, manifest, records, given)
+        path = resolution.get("path")
+        if path is None:
+            inputs.append({"rec": "row", "section": "target", **resolution})
+        elif path not in seeds:
+            outcome = live_check(root, path, records.get(path))
+            seeds[path] = outcome
+            inputs.append({"rec": "row", "section": "target", "path": path, **outcome})
+
+    related, graph_access = _indexed_relations(meta, seeds, args.depth)
+    ordered = sorted(related.items(), key=lambda item: (item[1][0], not item[1][2], item[0]))
+    neighbors = []
+    for path, (distance, edge, _) in ordered[:args.limit]:
+        neighbors.append({
+            "rec": "row", "section": "related", "path": path, "distance": distance,
+            "test_path": node_type_of(path)[0] == "test",
+            "evidence": {key: edge[key] for key in (
+                "to", "form", "line", "snippet", "verification_state", "source_reader") if key in edge},
+            **live_check(root, path, records.get(path)),
+        })
+    issues = {"invalid-path", "ambiguous-path", "missing", "syntax-error", "unreadable"}
+    rows = inputs + neighbors
+    issue_count = sum(row["state"] in issues for row in rows)
+    validation = None
+    if args.run:
+        from wsidx_core.validation import run_validation
+
+        # All index data for the check is in memory. The validation process
+        # can run for a long time or invoke wsidx itself.
+        close_index_reads()
+        validation = run_validation(root, args.run, args.test_timeout, args.junit_report)
+        issue_count += validation["state"] != "passed"
+        rows.append(validation)
+    emit(cover(meta, "check", ["indexed-incoming-edges", "live-python-syntax", "live-json-syntax"],
+               len(rows), {
+                   "issue_count": issue_count, "depth": args.depth,
+                   "related_known": len(related), "validation_state": validation["state"] if validation else "not-requested",
+                   "test_execution": validation["test_evidence"]["state"] if validation else "not-requested",
+                   "related_tests_known": sum(node_type_of(path)[0] == "test" for path in related),
+                   "graph_basis": "indexed-generation",
+                   "graph_access": graph_access,
+               }, total=len(inputs) + len(related) + (validation is not None), man=manifest))
+    for row in rows:
+        emit(row)
+    return 5 if issue_count else 0

@@ -1,0 +1,137 @@
+"""Traverse panel declarations and resolve their published index scope."""
+
+from dataclasses import dataclass
+
+from wsidx_core.freshness import baseline_integrity
+from wsidx_core.generation_store import current_index_dir, has_manifest, read_generation, read_metadata
+from wsidx_core.panels import PanelConfigError, child_directory, indexed_boundaries, panel_id, read_mounts, within
+
+
+INDEX_ERRORS = (OSError, ValueError, AttributeError, KeyError, TypeError)
+
+
+@dataclass(frozen=True)
+class Panel:
+    id: str
+    path: str
+    parent: str | None = None
+    topics: tuple = ()
+    depends_on: tuple = ()
+
+
+class PanelRequestError(ValueError):
+    pass
+
+
+class PanelTree:
+    def __init__(self, root):
+        self.root = root
+        self.top = Panel(".", ".")
+        self.mounts = {}
+        self.errors = {}
+
+    def directory(self, panel):
+        return self.root if panel == self.top else self.root / panel.path
+
+    def children(self, panel):
+        if panel.id not in self.mounts:
+            try:
+                if panel != self.top:
+                    child_directory(self.root, panel.path)
+                self.mounts[panel.id] = read_mounts(self.directory(panel))
+            except (FileNotFoundError, NotADirectoryError) as exc:
+                self.errors[panel.id] = ("missing-directory", str(exc))
+            except (PanelConfigError, OSError) as exc:
+                self.errors[panel.id] = ("unreadable-registry", str(exc))
+            self.mounts.setdefault(panel.id, ())
+        for mount in self.mounts[panel.id]:
+            name = mount.name if panel == self.top else f"{panel.id}/{mount.name}"
+            path = mount.directory if panel == self.top else f"{panel.path}/{mount.directory}"
+            yield mount.directory, Panel(name, path, panel.id, mount.topics, mount.depends_on)
+
+    def _children(self, panel):
+        children = list(self.children(panel))
+        if panel.id in self.errors:
+            state, message = self.errors[panel.id]
+            if state == "missing-directory":
+                raise PanelRequestError(f"{panel.id} 的目录不可用：{message}")
+            raise PanelConfigError(message)
+        return children
+
+    def resolve(self, value):
+        name = panel_id(value)
+        panel = self.top
+        if name != ".":
+            for part in name.split("/"):
+                match = next((child for _, child in self._children(panel)
+                              if child.id.rsplit("/", 1)[-1].casefold() == part.casefold()), None)
+                if match is None:
+                    raise PanelRequestError(f"未登记的面板：{name}")
+                panel = match
+        return panel
+
+    def owner(self, path):
+        panel = self.top
+        while True:
+            match = next(((mount, child) for mount, child in self._children(panel)
+                          if within(path, mount)), None)
+            if match is None:
+                return panel, path
+            mount, panel = match
+            path = path[len(mount):].lstrip("/")
+            if not path:
+                raise PanelRequestError(f"请指定面板 {panel.id} 内的文件路径")
+
+    def walk(self):
+        pending = [self.top]
+        while pending:
+            panel = pending.pop()
+            yield panel
+            pending.extend(child for _, child in reversed(list(self.children(panel))))
+
+
+def panel_snapshot(root, boundaries, generation=None):
+    if generation is None:
+        index = current_index_dir(root)
+        if not has_manifest(index):
+            return index, {}, "unbuilt"
+        meta = read_metadata(index, required=True)
+        if not isinstance(meta, dict):
+            raise ValueError(f"无效的索引元数据：{index}")
+    else:
+        index, meta = read_generation(root, generation)
+    state = "ready" if indexed_boundaries(meta) == boundaries else "scope-outdated"
+    return index, meta, state
+
+
+def ready_panel(tree, panel, generation=None):
+    boundaries = sorted(mount for mount, _ in tree.children(panel))
+    status = {"panel": panel.id, "path": panel.path, "panel_boundaries": boundaries}
+    if panel.id in tree.errors:
+        status["state"], status["message"] = tree.errors[panel.id]
+        return status, None
+    try:
+        index, meta, state = panel_snapshot(tree.directory(panel), boundaries, generation)
+        integrity = baseline_integrity(meta)
+    except FileNotFoundError as exc:
+        state = "generation-unavailable" if generation is not None else "unreadable-index"
+        return dict(status, state=state, message=str(exc)), None
+    except INDEX_ERRORS as exc:
+        return dict(status, state="unreadable-index", message=str(exc)), None
+    status.update(state=state, generation=meta.get("generation"), built_at=meta.get("built_at"),
+                  baseline_integrity=integrity)
+    if state in ("unbuilt", "scope-outdated"):
+        status["hint"] = ["--root", str(tree.directory(panel)), "panel", "maintain"]
+    return status, (index, meta) if state == "ready" else None
+
+
+def assert_owned(root, relative, boundaries):
+    if relative == "-":
+        raise PanelRequestError("请直接指定文件路径")
+    try:
+        resolved = (root / relative).resolve().relative_to(root).as_posix()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise PanelRequestError(f"文件路径超出面板范围：{relative}") from exc
+    if any(within(relative, mount) or within(resolved, mount) for mount in boundaries):
+        raise PanelRequestError(f"文件由下一级面板维护：{relative}")
+    return resolved
