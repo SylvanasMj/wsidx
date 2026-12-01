@@ -181,13 +181,14 @@ def main():
     parser.add_argument("--query-cache", default="off", metavar="off|auto|16|32|64|128",
                         help="extra SQLite query cache ceiling in MiB, or auto")
     args = parser.parse_args()
-    root = args.root.resolve()
-    if not root.is_dir():
-        parser.error(f"Workspace directory is unavailable: {root}")
-
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from wsidx_core.filesystem_paths import workspace_path
     from wsidx_core.query_cache import MODES, QueryCache
+
+    root = Path(workspace_path(args.root)).resolve()
+    if not root.is_dir():
+        parser.error(f"Workspace directory is unavailable: {args.root}")
 
     if args.query_cache not in MODES:
         parser.error("--query-cache must be off, auto, 16, 32, 64, or 128")

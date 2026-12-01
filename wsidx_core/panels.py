@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
 from wsidx_core.contracts import INDEX_DIRNAME
+from wsidx_core.filesystem_paths import long_path, workspace_path
 from wsidx_core.workspace_scan import SKIP_DIRS, is_directory_link
 
 
@@ -94,7 +95,7 @@ def _validated_mounts(rows):
 
 
 def _registry_path(root):
-    return Path(root) / INDEX_DIRNAME / REGISTRY_NAME
+    return Path(workspace_path(root)) / INDEX_DIRNAME / REGISTRY_NAME
 
 
 def read_mounts(root):
@@ -127,9 +128,10 @@ def child_directory(root, directory):
     result = root
     for part in directory.split("/"):
         result = result / part
-        if is_directory_link(result):
+        path = long_path(result)
+        if is_directory_link(path):
             raise PanelConfigError(f"子面板目录含有目录链接：{result}")
-        if not stat.S_ISDIR(result.stat().st_mode):
+        if not stat.S_ISDIR(os.stat(path).st_mode):
             raise NotADirectoryError(str(result))
     return result
 

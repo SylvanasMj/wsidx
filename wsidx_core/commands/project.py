@@ -15,6 +15,7 @@ from wsidx_core.content_readers import AnalysisModules
 from wsidx_core.contracts import IGNORE_FILE, INDEX_DIRNAME, IndexBusyError
 from wsidx_core.execution import DEFAULT_EXECUTION, add_execution_options, execution_for
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
+from wsidx_core.filesystem_paths import display_path, long_path
 from wsidx_core.freshness import baseline_integrity, project_baseline_usable
 from wsidx_core.generation_store import (
     current_index_dir, generation_id_at, has_dependencies, index_read_scope, is_sqlite_index,
@@ -100,7 +101,7 @@ def _save_settings(root, settings):
 
 
 def _emit(root, action, state, **details):
-    emit({"rec": "meta", "cmd": f"project {action}", "root": str(root), "state": state, **details})
+    emit({"rec": "meta", "cmd": f"project {action}", "root": display_path(root), "state": state, **details})
     sys.stdout.flush()
 
 
@@ -185,7 +186,7 @@ def _watch_events(root, events, pending, patterns, boundaries):
         # Ignore this tool's own publications and files outside the panel's scope.
         if normalized.split("/")[0] == INDEX_DIRNAME or not in_scope(relative, patterns, boundaries):
             continue
-        if action == 3 and (root / relative).is_dir():
+        if action == 3 and os.path.isdir(long_path(root / relative)):
             continue
         pending.add(relative)
         observed = True

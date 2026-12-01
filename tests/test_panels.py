@@ -12,6 +12,7 @@ from unittest import mock
 from test_correctness_milestone import TRIALBENCH, current_index_dir, make_workspace, read_jsonl, run_cli
 from wsidx_core import panel_access
 from wsidx_core.commands import assist, panel, query
+from wsidx_core.filesystem_paths import display_path
 from wsidx_core.panels import panel_lock
 
 
@@ -233,7 +234,7 @@ class PanelTests(unittest.TestCase):
 
         def record_walk(*args, **kwargs):
             for item in os_walk(*args, **kwargs):
-                visited.append(Path(item[0]))
+                visited.append(Path(display_path(item[0])))
                 yield item
 
         with mock.patch("wsidx_core.workspace_scan.os.walk", side_effect=record_walk):

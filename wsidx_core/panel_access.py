@@ -1,7 +1,9 @@
 """Traverse panel declarations and resolve their published index scope."""
 
 from dataclasses import dataclass
+from pathlib import Path
 
+from wsidx_core.filesystem_paths import display_path, long_path
 from wsidx_core.freshness import baseline_integrity
 from wsidx_core.generation_store import current_index_dir, has_manifest, read_generation, read_metadata
 from wsidx_core.panels import PanelConfigError, child_directory, indexed_boundaries, panel_id, read_mounts, within
@@ -121,13 +123,14 @@ def ready_panel(tree, panel, generation=None):
     status.update(state=state, generation=meta.get("generation"), built_at=meta.get("built_at"),
                   baseline_integrity=integrity)
     if state in ("unbuilt", "scope-outdated"):
-        status["hint"] = ["--root", str(tree.directory(panel)), "panel", "maintain"]
+        status["hint"] = ["--root", display_path(tree.directory(panel)), "panel", "maintain"]
     return status, (index, meta) if state == "ready" else None
 
 
 def assert_owned(root, relative, boundaries):
     if relative == "-":
         raise PanelRequestError("请直接指定文件路径")
+    root = Path(long_path(root))
     try:
         resolved = (root / relative).resolve().relative_to(root).as_posix()
     except (OSError, ValueError, RuntimeError) as exc:

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from wsidx_core.contracts import ARTIFACT_VERSION, INDEX_DIRNAME
+from wsidx_core.filesystem_paths import display_path
 from wsidx_core.freshness import baseline_integrity, staleness_probe
 
 
@@ -83,11 +84,11 @@ def cover(meta, cmd, forms, hits, extra=None, total=None, man=None):
         o["index_age_seconds"] = int(time.time()) - ep
     _root = getattr(meta, "root", None) or meta.get("_current_root") or meta.get("root")
     _hint = meta.get("root") or meta.get("root_hint")
-    if _hint and _root and os.path.abspath(_hint) != os.path.abspath(_root):
+    if _hint and _root and display_path(os.path.abspath(_hint)) != display_path(os.path.abspath(_root)):
         o["root_hint"] = _hint
         o["notice_root_relocated"] = (
             "★ 索引的 root_hint=%r 与本次 --root=%r 不一致 ⇒ 陈旧探针以本次 --root 为准；"
-            "这通常表示目录被复制/迁移，不是错误 ✗✓" % (_hint, _root))
+                      "这通常表示目录被复制/迁移，不是错误 ✗✓" % (_hint, display_path(_root)))
     if _root and os.path.isdir(_root):
         try:
             st = staleness_probe(_root, meta, man, index_path=(getattr(meta, "index_dir", None) or meta.get("_index_dir")))

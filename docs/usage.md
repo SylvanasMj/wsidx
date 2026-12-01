@@ -24,6 +24,8 @@
 
 也可以调用 `python wsidx.py --root <目标目录> <命令>`。Windows 启动器支持用 `WSIDX_PYTHON` 指定解释器。
 
+Windows 本地工作区的深目录可以沿用普通的 `--root` 路径写法，适用于建库、局部更新、索引查询及 MCP 字面搜索。`check --run` 启动外部验证程序时仍受 Windows 的进程工作目录限制。
+
 索引位于目标工作区的 `.wsidx/`。已有的单文件版索引可以继续查询。在目标工作区执行 `ensure --rebuild` 可按当前版本更新索引。`check` 的关联文件以现有索引为依据，`--run` 接受外部验证程序及其参数。
 
 同一目录的 `build`、`ensure --rebuild`、`panel maintain` 和项目索引更新共用写入锁。已有写入时，另一个写入请求会报告忙碌。查询仍可读取已发布的代际。

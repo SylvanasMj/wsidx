@@ -24,6 +24,7 @@ from wsidx_core.contracts import (
     OFFSET_SCHEMA,
     SQLITE_POINTER_SCHEMA,
 )
+from wsidx_core.filesystem_paths import workspace_path
 from wsidx_core.text_reader import read_text
 
 
@@ -56,7 +57,7 @@ def is_sqlite_index(index):
 
 
 def index_base_dir(root):
-    return os.path.join(os.path.abspath(root), INDEX_DIRNAME)
+    return os.path.join(workspace_path(root), INDEX_DIRNAME)
 
 
 def _read_pointer(path):

@@ -676,6 +676,10 @@ def main(argv=None):
     #   ★ 这正是我引用 okf 时说的「structured error envelopes」，此前只做了 JSONL 输出、
     #     漏了错误信封 ⇒ 补上 ✓
     try:
+        if os.name == "nt":
+            from wsidx_core.filesystem_paths import workspace_path
+
+            args.root = workspace_path(args.root)
         if args.cmd == "project":
             return _optional_commands("project").cmd_project(args)
         from wsidx_core.generation_store import index_read_scope

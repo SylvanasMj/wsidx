@@ -13,6 +13,7 @@ from wsidx_core.content_profile import BINARY_EXT, HEAD_CAP_MB, add_plain_summar
 from wsidx_core.content_readers import AnalysisModules, CONTENT_MODULES, record_content_state
 from wsidx_core.execution import DEFAULT_EXECUTION, execution_for, ordered_batches
 from wsidx_core.file_fingerprint import file_matches_record, raw_fingerprint
+from wsidx_core.filesystem_paths import display_path, long_path, workspace_path
 from wsidx_core.generation_store import (
     close_index_reads, current_index_dir, index_read_scope, load_prev_generation, load_prev_relations,
     next_generation_number, publish_build_generation, publish_sqlite_generation, read_manifest, sqlite_database_at,
@@ -182,7 +183,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
     snapshot = tracking.snapshot if tracking is not None else None
     if snapshot is None:
         close_index_reads()
-    root = os.path.abspath(root)
+    root = workspace_path(root)
     os.makedirs(os.path.join(root, INDEX_DIRNAME), exist_ok=True)
     patterns = load_ignore(root) if workspace_scan is None else workspace_scan["ignore_patterns"]
     cap = int(content_cap_mb * 1024 * 1024)
@@ -231,7 +232,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
             return False
         if tracking is not None:
             return tracking.initializer(rel, python_analyzer, by_path[rel])
-        text = read_text(os.path.join(root, rel), cap, size=size)
+        text = read_text(long_path(os.path.join(root, rel)), cap, size=size)
         return python_analyzer.passive_initializer(text)
 
     for rel, ap in files:
@@ -420,7 +421,7 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
         #   ⇒ 控制面据此判「这份产物配不配得上当前工具」，防止**静默下发形状过期的数据** ✓
         #   （实测动机见 ARTIFACT_VERSION 常量处的注释：有旧索引 100% 缺字段的活样例）
         "artifact_version": ARTIFACT_VERSION,
-        "root_hint": root,
+        "root_hint": display_path(root),
         "generation": generation,
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "built_at_epoch": int(time.time()),

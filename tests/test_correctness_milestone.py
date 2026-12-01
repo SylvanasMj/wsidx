@@ -26,6 +26,7 @@ TEMP_ROOT = Path(__file__).resolve().parent / "_temporary_workspaces"
 SPEC = importlib.util.spec_from_file_location("wsidx_trialbench", TRIALBENCH / "wsidx.py")
 WSIDX = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WSIDX)
+from wsidx_core.filesystem_paths import display_path
 
 
 def run_cli(root, *argv):
@@ -196,7 +197,7 @@ class CorrectnessMilestoneTests(unittest.TestCase):
             injected = {"done": False}
 
             def walk_with_permission_failure(top, *args, **kwargs):
-                if (not injected["done"] and os.path.abspath(os.fspath(top)) == os.path.abspath(root)):
+                if not injected["done"] and display_path(os.path.abspath(top)) == os.path.abspath(root):
                     injected["done"] = True
                     onerror = kwargs.get("onerror")
                     if onerror:
@@ -636,7 +637,7 @@ class CorrectnessMilestoneTests(unittest.TestCase):
             injected = {"done": False}
 
             def walk_with_error(top, *args, **kwargs):
-                if not injected["done"] and os.path.abspath(os.fspath(top)) == os.path.abspath(root):
+                if not injected["done"] and display_path(os.path.abspath(top)) == os.path.abspath(root):
                     injected["done"] = True
                     callback = kwargs.get("onerror")
                     if callback:

@@ -50,7 +50,7 @@ python wsidx.py --root examples/checkout panel expand refs $route.target --gener
 
 ## 验证范围
 
-当前实测集中在 Windows 和 Python 项目。引用结果按文件给出，应结合覆盖和时效状态判断。Office 和 PDF 文字层读取是可选功能。Windows 上整目录更新遇到 `.cmd` 文件时可能中断，可用明确的变动路径更新。
+当前实测集中在 Windows 和 Python 项目。引用结果按文件给出，应结合覆盖和时效状态判断。Office 和 PDF 文字层读取是可选功能。
 
 ## 回归测试
 

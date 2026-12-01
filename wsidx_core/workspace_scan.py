@@ -5,6 +5,7 @@ import os
 import stat
 
 from wsidx_core.contracts import IGNORE_FILE, INDEX_DIRNAME, TUNE_SCRATCH_PREFIX
+from wsidx_core.filesystem_paths import long_path
 from wsidx_core.text_reader import read_text
 
 
@@ -19,7 +20,7 @@ SKIP_DIRS = {
 def load_ignore(root):
     """读工作区根的 .wsidxignore（★ 项目专属规则放工作区，不放本工具 ✓ —— Policy §5）"""
     pats = []
-    p = os.path.join(root, IGNORE_FILE)
+    p = os.path.join(long_path(root), IGNORE_FILE)
     if os.path.isfile(p):
         for ln in (read_text(p) or "").splitlines():
             s = ln.strip()
@@ -86,9 +87,10 @@ def walk(root, patterns, diagnostics=None, panel_boundaries=(), *, start=None):
     #   ⇒ 取 30 万 ≈ **1.8 倍余量**：既能让绝大多数工作区数准，
     #     又能在遇到病态目录时提前止损（计数本身要走一遍被排除目录，是额外 IO）✓
     CAP = 300000                      # 被排除目录的计数上限，防止极端目录把建索引拖死
+    root = long_path(root)
     boundaries = {os.path.normcase(path) for path in panel_boundaries}
     for dirpath, dirnames, filenames in os.walk(
-            root if start is None else start, onerror=_walk_error(enumeration_errors, "workspace")):
+            root if start is None else long_path(start), onerror=_walk_error(enumeration_errors, "workspace")):
         rel_dir = os.path.relpath(dirpath, root).replace("\\", "/")
         if rel_dir == ".":
             rel_dir = ""

@@ -8,6 +8,7 @@ from wsidx_core.contracts import STALE_PROBE_N
 from wsidx_core.execution import DEFAULT_EXECUTION, ordered_batches
 from wsidx_core.generation_store import current_index_dir, has_manifest, is_sqlite_index, read_manifest
 from wsidx_core.file_fingerprint import file_record_state
+from wsidx_core.filesystem_paths import long_path
 
 
 def baseline_integrity(meta):
@@ -34,10 +35,11 @@ def project_baseline_usable(meta):
 
 
 def _change_batch(root, manifest):
+    root = long_path(root)
     changes = {key: [] for key in ("changed", "missing", "unknown")}
     for row in manifest:
         relative = row["path"]
-        state = file_record_state(os.path.join(root, relative), row)
+        state = file_record_state(os.path.join(root, relative.replace("/", os.sep)), row)
         if state in changes:
             changes[state].append(relative)
     return changes
@@ -79,6 +81,7 @@ def staleness_probe(root, meta, man=None, limit=STALE_PROBE_N, index_path=None):
               else sorted(man, key=by_mtime, reverse=True)[:limit])
     checked = changed = missing = unknown = 0
     samples = []
+    root = long_path(root)
     for r in recent:
         p = os.path.join(root, r["path"].replace("/", os.sep))
         state = file_record_state(p, r)

@@ -5,11 +5,13 @@ import json
 import os
 import stat
 from dataclasses import dataclass
+from pathlib import Path
 
 from wsidx_core.atomic_file import retry_permission
 from wsidx_core.content_profile import BINARY_EXT, HEAD_CAP_MB, add_plain_summary, manifest_record
 from wsidx_core.content_readers import CONTENT_CAP, CONTENT_MODULES
 from wsidx_core.file_fingerprint import file_record_state
+from wsidx_core.filesystem_paths import long_path
 from wsidx_core.text_reader import decode_text, read_at_most
 from wsidx_core.workspace_scan import is_directory_link
 
@@ -30,7 +32,11 @@ def _same_open_file(path_info, handle_info):
     # Windows may provide different ctime values through stat and fstat.
     # Older runtimes may also omit the handle's inode and device identifiers.
     a, b = _identity(path_info), _identity(handle_info)
-    return a[2:5] == b[2:5] and (not a[1] or not b[1] or a[:2] == b[:2])
+    # Windows derives executable permission from the suffix for lstat(), but
+    # an open file descriptor may only carry the file type and generic mode.
+    mode = stat.S_IFMT if os.name == "nt" else int
+    return mode(a[2]) == mode(b[2]) and a[3:5] == b[3:5] and (
+        not a[1] or not b[1] or a[:2] == b[:2])
 
 
 @dataclass
@@ -41,7 +47,7 @@ class Observation:
 
 class ProjectSources:
     def __init__(self, root, cap):
-        self.root = root
+        self.root = Path(long_path(root))
         self.cap = cap
         self.opened = []
         self.checked = set()
@@ -115,6 +121,7 @@ class ProjectSources:
 
 
 def live_check(root, path, record):
+    root = Path(long_path(root))
     file = root / path
     try:
         if not file.resolve(strict=True).is_relative_to(root):

@@ -1,6 +1,8 @@
 """Reuse a verified baseline across transactions of one SQLite watcher."""
 
 import sqlite3
+
+from wsidx_core.filesystem_paths import sqlite_uri
 from sys import getsizeof
 
 from wsidx_core.memory_budget import MIB, physical_memory, retained_size
@@ -37,7 +39,7 @@ class MaintenanceSession:
         stamp = _stamp(database)
         if database != self._database or stamp != self._stamp:
             self.close()
-            self._connection = sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=0.5)
+            self._connection = sqlite3.connect(sqlite_uri(database, "rw"), uri=True, timeout=0.5)
             self._database, self._stamp = database, stamp
         return self._connection
 

@@ -9,6 +9,7 @@ import tempfile
 
 from wsidx_core.content_profile import node_type_of
 from wsidx_core.contracts import ARTIFACT_VERSION
+from wsidx_core.filesystem_paths import display_path, long_path, workspace_path
 from wsidx_core.freshness import staleness_probe
 from wsidx_core.generation_store import current_index_dir, generation_id_at, index_read_scope, is_sqlite_index, read_manifest
 from wsidx_core.graph import related_paths
@@ -36,7 +37,7 @@ def _location(tree, panel, path, patterns=None):
     candidate = directory / path
     if patterns is None:
         patterns = load_ignore(directory)
-    if not (_visible(path, patterns) and _visible(resolved, patterns) and candidate.is_file()):
+    if not (_visible(path, patterns) and _visible(resolved, patterns) and os.path.isfile(long_path(candidate))):
         return None
     return {"path": candidate.relative_to(tree.root).as_posix(), "target": f"{panel.id}:{path}"}
 
@@ -92,7 +93,7 @@ def _live_names(tree, name):
     found = []
     folded = name.casefold()
     for panel in tree.walk():
-        directory = tree.directory(panel)
+        directory = Path(long_path(tree.directory(panel)))
         boundaries = {os.path.normcase(mount) for mount, _ in tree.children(panel)}
         if panel.id in tree.errors:
             raise PanelRequestError(tree.errors[panel.id][1])
@@ -140,12 +141,17 @@ def literal_locations(root, query, limit):
     tree = PanelTree(root)
     # Read only match locations from rg. Do not copy matched text into the response.
     exclude = [piece for name in sorted(SKIP_DIRS) for piece in ("-g", f"!**/{name}/**")]
+    search_root = workspace_path(root)
+    if display_path(search_root) == search_root:
+        search_root = "."
+    # CreateProcessW cannot start a child with a deeply nested working directory.
+    cwd = root if search_root == "." else None
     argv = [rg, "--no-config", "--json", "--fixed-strings", "--no-follow", "--max-count", str(limit + 1),
-            *exclude, "--", query, "."]
+            *exclude, "--", query, search_root]
     rows = []
     locations = {}
     with tempfile.TemporaryFile() as output:
-        process = subprocess.run(argv, cwd=root, stdout=output, stderr=subprocess.PIPE, timeout=20,
+        process = subprocess.run(argv, cwd=cwd, stdout=output, stderr=subprocess.PIPE, timeout=20,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if process.returncode not in (0, 1):
             raise OSError(process.stderr.decode("utf-8", "replace")[:240])
@@ -155,9 +161,10 @@ def literal_locations(root, query, limit):
             if item["type"] != "match":
                 continue
             data = item["data"]
-            path = data["path"].get("text", "").replace("\\", "/").removeprefix("./")
-            if not path:
+            filename = data["path"].get("text")
+            if not filename:
                 continue
+            path = Path(filename).relative_to(search_root).as_posix()
             if path not in locations:
                 panel, relative = tree.owner(relative_path(path))
                 locations[path] = _location(tree, panel, relative)

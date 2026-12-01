@@ -13,6 +13,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from wsidx_core.contracts import IndexBusyError, STALE_PROBE_N
+from wsidx_core.filesystem_paths import sqlite_uri
 from wsidx_core.sqlite_facts import EncodedFacts, FACT_KINDS, pack_json as _pack
 
 
@@ -400,7 +401,7 @@ def open_snapshot(database, *, maintenance=None):
         for mode in ("ro", "rw"):
             db = None
             try:
-                db = sqlite3.connect(database.as_uri() + f"?mode={mode}", uri=True, timeout=0.5)
+                db = sqlite3.connect(sqlite_uri(database, mode), uri=True, timeout=0.5)
                 view = _begin_snapshot(database, db)
             except sqlite3.Error as exc:
                 if db is not None:
@@ -501,7 +502,7 @@ def publish(database, files, edges, anchors, meta, *, new=False, facts=None, del
               else {key: value for key, value in facts.items() if key not in FACT_KINDS})
     head = _pack(header) if facts else None
     probe = [row["path"] for row in nlargest(STALE_PROBE_N, files.values(), key=lambda row: row.get("mtime", 0))]
-    uri = database.as_uri() + ("?mode=rwc" if new else "?mode=rw")
+    uri = sqlite_uri(database, "rwc" if new else "rw")
     try:
         connection = (nullcontext(maintenance.connection(database)) if maintenance is not None else
                       closing(sqlite3.connect(uri, uri=True, timeout=0.5)))
