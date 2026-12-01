@@ -1,8 +1,18 @@
 # wsidx · 结构体索引
 
-给 AI 编程助手用的本地工作区索引。AI 接手项目时，可以先看入口和文件位置，再查改动会影响哪些文件，最后按需展开一行原文核对。
+**给 AI 编程助手用的本地工作区索引。** 接手项目先看入口和文件位置，改动前查谁在引用，需要核对时展开到具体一行。
 
-Local workspace indexing for AI coding assistants. Find project entry points, trace file references, and retrieve the exact source evidence on demand.
+Local workspace indexing for AI coding assistants. Find entry points, trace references, and retrieve source evidence through a CLI or a read-only MCP server.
+
+## 它能做什么
+
+- **从位置查到证据。** 查入口、配置和测试线索，定位同名文件，或查看引用和两层影响。返回路径、行号和可展开编号，并标出歧义、候选、截断与时效状态。
+- **分范围维护项目。** 总面板统一路由，子面板维护各自的目录和索引。查询可以沿指定分支展开，适合只核对和当前改动有关的关系。
+- **复用已建好的数据。** JSONL 保留可读的索引产物。SQLite 可以用一个当前库事务化地提交受影响的记录。已知改动路径时可以局部更新，Windows 可选后台监听。
+- **用 MCP 接进 AI 工作流。** 同一份索引既可用 CLI 查，也可接入支持 MCP 的客户端。先拿路径，按需补查引用、影响或一处原文。固定文本搜索可调用本机 `rg`。
+- **按机器和工作负载调参。** `tune auto` 在同卷样本上实测线程数和批次大小，把最快档与默认串行档复测，只有产物对拍通过的档位参与推荐。额外的 MCP 查询缓存可以随可用内存升降档，默认关闭。
+
+完整功能、适用范围及与五个同类项目的比较见 [项目能力、实测与取舍](docs/project-review.md)。
 
 ## 跑一次示例
 
@@ -20,17 +30,27 @@ $route = (python wsidx.py --root examples/checkout panel ask refs pricing.py --b
 python wsidx.py --root examples/checkout panel expand refs $route.target --generation $route.generation_id --item 1 --occurrence 1
 ```
 
-原文是 `from pricing import apply_tax`。接入 MCP 后，AI 也可以查询同一份索引，用文件路径和编号取回同一行证据。
+原文是 `from pricing import apply_tax`。接入 MCP 后，可调用 `workspace_workflow`，用 `{"path":"pricing.py","include":"impact","via":"checkout.py"}` 查这条分支。示例的直接引用是 `checkout.py:1`，第二层是 `app.py:1`。
 
-## 用在自己的项目里
+## 和传统工具一起用
 
-- **接手项目**。查看入口、配置和测试线索。可以从总面板查文件，也可以指定一个子面板钻进去。
-- **改动前后**。按文件查直接引用或两层影响。简报给出位置和证据编号，需要时再展开原文。过期、候选和结果截断都有状态提示。
-- **持续维护**。子面板维护各自的范围。SQLite 可以提交指定路径的增量，Windows 可启用后台自动更新。索引保存在对应工作区的 `.wsidx/`。
+| 想做的事 | 直接用传统工具 | wsidx 适合的情况 |
+| --- | --- | --- |
+| 核对一个已知路径或找固定文本 | 文件系统和 [`rg`](https://github.com/BurntSushi/ripgrep) 直接读当前文件，无需预建库。 | MCP 能用统一入口查位置。需要时再补查同名路径、面板归属和引用。 |
+| 核对本次到底改了什么 | [`git diff`](https://git-scm.com/docs/git-diff) 查看实际补丁，项目的测试验证行为。 | 用索引找值得检查的下游文件、入口和测试线索，再逐条复核。 |
+| 反复查同一工作区里的关系 | `rg` 加脚本可以现场提取证据，任务固定时也可以维护一个更窄的 SQLite 表。 | 复用已经建好的清单和关系，让多次查询、多个子面板和后续更新共用证据。 |
 
-CLI 自带 [使用手册](docs/usage.md)。AI 客户端可选用 [只读 MCP 插件](docs/usage.md#可选的只读-mcp-插件)，连接时把 `--root` 指到需要查询的项目。固定文本查找会用到 `rg`。索引在本机生成，客户端接收所请求的证据。
+首次建库需要时间和磁盘空间。一轮 Django 实测中，查同一分支的 4 条导入关系，传统工具约 399 ms，已建库的 wsidx MCP 约 40 ms，任务专用 SQLite 约 1 ms。已知道路径和行号时，直接读文件更快。测试条件和建库开销见 [同证据性能对照](docs/benchmarks.md)。
 
-当前验证集中在 Windows 和 Python 项目。文件级引用需要结合覆盖状态判断，业务结果由项目自己的测试验证。Windows 上整目录更新遇到 `.cmd` 文件时可能中断，可以用明确的变动路径更新。
+## 安装、接入与调参
+
+- **CLI。** 下载或克隆仓库，用 Python 3.10 或更新版本运行 `wsidx.py`。参数、总面板注册和索引维护见 [使用手册](docs/usage.md)。
+- **MCP。** 安装 `addons/mcp/requirements.txt`，把 `addons/mcp/wsidx_mcp.py` 配成客户端的本地 stdio 服务，`--root` 指向工作区。MCP 工具提供只读查询。索引保存在本机，客户端接收被请求的证据。 [MCP 配置](docs/usage.md#可选的只读-mcp-插件)
+- **调参。** 使用 `tune auto --workload build` 先试跑再看推荐。确认采用时加 `--apply`，配置按机器、工作区、磁盘卷和 Python 环境匹配。MCP 的 `--query-cache auto` 单独配置，用于调节查询缓存内存。 [本机调参](docs/usage.md#本机调参)
+
+## 验证范围
+
+当前实测集中在 Windows 和 Python 项目。引用结果按文件给出，应结合覆盖和时效状态判断。Office 和 PDF 文字层读取是可选功能。Windows 上整目录更新遇到 `.cmd` 文件时可能中断，可用明确的变动路径更新。
 
 ## 回归测试
 
@@ -38,4 +58,6 @@ CLI 自带 [使用手册](docs/usage.md)。AI 客户端可选用 [只读 MCP 插
 python -m unittest discover -s tests -v
 ```
 
-PDF 文字层读取是可选功能。随包的 `pypdf` 与 `typing_extensions` wheel 保留了各自的许可证。
+## 许可证
+
+项目许可证待定。随包的 `pypdf` 与 `typing_extensions` wheel 保留了各自的许可证。

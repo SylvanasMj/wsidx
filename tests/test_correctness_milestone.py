@@ -831,7 +831,9 @@ class CorrectnessMilestoneTests(unittest.TestCase):
                     self.assertTrue(all(isinstance(r.get("rec"), str) for r in records))
                     self.assertNotIn("_index_dir", json.dumps(records, ensure_ascii=False))
 
-            code, records, _ = run_cli(root, "cochange")
+            # The fixture has no Git history even when the suite runs from a clone.
+            with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(root.parent.resolve())}):
+                code, records, _ = run_cli(root, "cochange")
             self.assertEqual(3, code)
             self.assertEqual("meta", records[0]["rec"])
 
