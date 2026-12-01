@@ -26,6 +26,14 @@ class CommandCompatibilityTests(unittest.TestCase):
         self.assertEqual(code, 0, (argv, records, diagnostic))
         return records
 
+    def test_missing_target_and_located_target_without_refs_have_distinct_diagnostics(self):
+        self.call("build")
+        for target, expected, diagnostic in (("absent.md", None, "未定位到目标"),
+                                             ("guide.md", "guide.md", "当前查询条件下未查到引用")):
+            code, rows, stderr = run_cli(self.root, "refs", target)
+            self.assertEqual((0, expected), (code, rows[0]["resolved"]))
+            self.assertIn(diagnostic, stderr)
+
     def test_dotfile_keeps_its_own_incoming_evidence(self):
         for path, source in ((".config.json", "dot.md"), ("config.json", "ordinary.md")):
             self.write(path, "{}")

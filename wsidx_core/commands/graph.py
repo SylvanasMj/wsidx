@@ -208,8 +208,10 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
                 if additional:
                     row["additional_occurrences"] = additional
             emit(row)
-        if not inb:
-            note("★ %s 的当前索引入边为 0。请结合 coverage.forms 和文档读取状态判断覆盖范围。" % q)
+        if p is None:
+            note("★ 当前索引未定位到目标 %s。请核对路径与面板范围。" % q)
+        elif shown_total == 0:
+            note("★ %s 在当前查询条件下未查到引用。请结合 coverage.forms 和文档读取状态判断覆盖范围。" % p)
     return 0
 
 

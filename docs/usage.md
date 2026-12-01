@@ -155,7 +155,7 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 
 `workspace_workflow(query="src/pricing.py")` 只返回 `primary`。仅传文件名时，索引命中的数量以已发布清单为依据；`primary.new_paths="not-checked"` 表示尚未枚举新增路径。此时即使清单内只有一个命中，补查引用或影响也会返回 `needs-selection`。确认目标后，将该项的 `target` 原样作为 `path` 再查，例如 `workspace_workflow(path=".:pricing.py", include="impact")`。直接提供具体路径可在一次调用内得到补充证据。
 
-`workspace_workflow(query="src/pricing.py", include="impact")` 先发一条含路径的 MCP 进度，再在同一次调用的 `supplement` 中返回一、二跳位置、有变化的现场检查状态等。跨面板线索会标成 `candidate`。关系索引过期、缺目标或查询中途换代时，`supplement.state` 指明问题，`primary` 仍可用。支持 MCP 进度的客户端可以提前显示路径。
+`workspace_workflow(query="src/pricing.py", include="impact")` 先发一条含路径的 MCP 进度，再在同一次调用的 `supplement` 中返回一、二跳位置、有变化的现场检查状态等。跨面板线索会标成 `candidate`。关系索引过期、缺目标或查询中途换代时，`supplement.state` 指明问题，`primary` 仍可用。若状态为 `rebuild-for-current-rules`，在该面板目录为已启用的项目运行 `project update --reconcile`，普通面板运行 `panel maintain`，再查关系。支持 MCP 进度的客户端可以提前显示路径。
 
 已经知道要检查哪条链时，用 `workspace_workflow(path="src/pricing.py", include="impact", via="src/checkout.py")`。`via` 是同一面板内直接引用目标的路径，查询只沿这条直接引用继续向外查一层，跨面板证据可另行展开。`graph_access` 给出参与计算的目标和关系数。结果的 `item` 与同代普通引用查询共用编号。
 
