@@ -77,19 +77,13 @@ def build_server(root: Path, query_cache=None):
     server = MCPServer(
         "wsidx", lifespan=lifespan,
         instructions=(
-            "Read an indexed workspace through its panel hierarchy. Use workspace_overview "
-            "to discover panels. For references use a panel-qualified path when available. "
-            "Use format='brief' for routine file and reference locations. Inspect partial, truncated, "
-            "freshness and cross_panel before drawing conclusions. Brief references include an item number. "
-            "Use the route's target and generation_id to expand that item and optionally one occurrence. "
-            "Use workspace_workflow for live paths, indexed basenames or literal matches. Keep include='none' for "
-            "location-only requests. Use 'references' or 'impact' for supplemental locations. For one known first-hop "
-            "branch, pass its panel-relative path as via with include='impact'. first_hop explains where a branch "
-            "stopped. To find downstream tests in other panels, follow cross_from_first_hops: call expand_evidence "
-            "with its arguments and each selected target. These locations remain candidates. When a caller needs "
-            "the first result early and the client does not display MCP progress, start the location-only and "
-            "supplemental calls in one parallel batch for an already selected file. Use Git and the project's own "
-            "test runner to verify changes. Expand only the requested original evidence."
+            "For locations, use find_file or find_references with format='brief'. "
+            "Use panel:path for a known target; workspace_overview() lists panels. "
+            "When you need one indexed snippet, call expand_evidence with target=route.target, "
+            "generation=route.generation_id, item=reference.item from the same brief, and occurrence=1 "
+            "for the first occurrence. Check partial, truncated, freshness and cross_panel before "
+            "interpreting empty results. workspace_workflow can search literal text or trace impact; "
+            "follow its supplied arguments for a selected branch. Cross-panel matches are candidates."
         ),
     )
 
@@ -133,7 +127,7 @@ def build_server(root: Path, query_cache=None):
         path: text, panel: text | None = None, limit: PositiveInt = 10,
         format: Literal["compact", "brief"] = "compact",
     ) -> types.CallToolResult:
-        """Find an exact basename or path. Use brief for paths and essential status. Bare names search all panels."""
+        """Find an exact basename or path. Use format='brief' for paths and essential status. Bare names search all panels."""
         args = ["ask", "--exact", f"--{format}", f"--limit={limit}"]
         if panel is not None:
             args.append(f"--to={panel}")
@@ -145,7 +139,7 @@ def build_server(root: Path, query_cache=None):
     def find_references(
         target: text, limit: PositiveInt = 10, format: Literal["compact", "brief"] = "compact",
     ) -> types.CallToolResult:
-        """Find direct incoming references. Use brief for locations and item numbers. Use workspace_workflow with impact to trace importers to tests."""
+        """Find direct incoming references. Use format='brief' for paths, lines and item numbers. Keep the route's target and generation_id to expand an item."""
         return query("ask", f"--{format}", f"--limit={limit}", "--", "refs", target)
 
     @server.tool(annotations=read_only)
@@ -154,7 +148,7 @@ def build_server(root: Path, query_cache=None):
         limit: PositiveInt = 50, item: PositiveInt | None = None, occurrence: PositiveInt | None = None,
         format: Literal["full", "brief"] = "full",
     ) -> types.CallToolResult:
-        """Expand a generation-pinned view. Brief refs list incoming evidence locations; brief cross lists cross-panel candidates. Items and occurrences are 1-based."""
+        """For one indexed snippet, use the brief route's target, generation_id as generation, and 1-based item and occurrence. Brief refs or cross list locations."""
         if format == "brief" and view == "audit":
             return respond({"exit_code": 2, "message": "brief 适用于 refs 或 cross"})
         args = ["expand", f"--generation={generation}", f"--limit={limit}"]

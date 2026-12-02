@@ -16,11 +16,15 @@
 
 ```powershell
 .\wsidx.cmd --root 'C:\path\to\workspace' build
-.\wsidx.cmd --root 'C:\path\to\workspace' context --task '配置加载'
-.\wsidx.cmd --root 'C:\path\to\workspace' refs 'src\module.py'
+.\wsidx.cmd --root 'C:\path\to\workspace' panel ask context --brief
+.\wsidx.cmd --root 'C:\path\to\workspace' panel ask search '配置加载' --content --brief
+.\wsidx.cmd --root 'C:\path\to\workspace' panel ask refs '.:src/module.py' --brief |
+    .\wsidx.cmd --root 'C:\path\to\workspace' panel expand refs - --item 1
 .\wsidx.cmd --root 'C:\path\to\workspace' check 'src\module.py'
 .\wsidx.cmd --root 'C:\path\to\workspace' schema
 ```
+
+先单独运行管道左侧可看引用简报，再用右侧命令打开选定的编号。需要整页引用时，将简报中同一条路由的目标和代际传给 `panel expand refs <target> --generation <generation_id>`。查询单项时可再加 `--occurrence 1` 只读首处原文。
 
 也可以调用 `python wsidx.py --root <目标目录> <命令>`。Windows 启动器支持用 `WSIDX_PYTHON` 指定解释器。
 

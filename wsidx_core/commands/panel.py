@@ -42,10 +42,11 @@ COMMAND_SCHEMA = {
 WORKFLOW = {
     "discover": ["panel", "list"],
     "workspace_overview": ["panel", "ask", "context", "--to", "<panel id>"],
+    "brief_content": ["panel", "ask", "search", "<text>", "--content", "--brief"],
+    "brief_refs": ["panel", "ask", "refs", "<panel id>:<path>", "--brief", "--limit", "5"],
     "task_files": ["panel", "ask", "search", "<keywords>", "--topic", "<registered topic>"],
     "exact_file": ["panel", "ask", "search", "<filename>", "--to", "<panel id>", "--exact"],
     "compact_file": ["panel", "ask", "search", "<filename>", "--to", "<panel id>", "--exact", "--compact"],
-    "brief_refs": ["panel", "ask", "refs", "<panel id>:<path>", "--brief", "--limit", "5"],
     "expand_refs": ["panel", "expand", "refs", "<panel id>:<path>", "--generation", "<routes.generation_id>"],
     "expand_ref_item": ["panel", "expand", "refs", "<routes.target>", "--generation", "<routes.generation_id>",
                         "--item", "<references.item>", "--occurrence", "<位置编号>"],
@@ -64,7 +65,7 @@ WORKFLOW = {
 
 
 def add_panel_parser(sub):
-    panel = sub.add_parser("panel", help="分层控制面板和子面板的独立索引")
+    panel = sub.add_parser("panel", help="分层控制面板。初次定位可用 panel ask search <词> --content --brief")
     actions = panel.add_subparsers(dest="panel_action", required=True)
     register = actions.add_parser("register", help="登记或更新子面板")
     register.add_argument("id", help="面板 ID，例如 后端/登录")
@@ -76,7 +77,10 @@ def add_panel_parser(sub):
     unregister.add_argument("id", help="相对当前总面板的完整 ID")
     actions.add_parser("list", help="列出层级和已发布索引状态")
 
-    ask = actions.add_parser("ask", help="把查询路由到相关面板")
+    ask = actions.add_parser("ask", help="先用 --brief 查位置或引用，按需展开原文",
+                             description="第一次定位正文用 search <词> --content --brief；查引用用 "
+                                         "refs <面板ID:路径> --brief。把引用简报通过管道传给同一工作区的 "
+                                         "panel expand refs - --item 1，可读取该项原文。")
     ask.add_argument("command", choices=READ_COMMANDS)
     ask.add_argument("query", nargs="?", help="任务词、相对路径或 面板ID:相对路径")
     routes = ask.add_mutually_exclusive_group()

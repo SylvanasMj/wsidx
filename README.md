@@ -4,6 +4,15 @@
 
 Local workspace indexing for AI coding assistants. Find entry points, trace references, and retrieve source evidence through a CLI or a read-only MCP server.
 
+**第一次接手已建索引的项目，可以从一份简报开始。** 在 CLI 的 `--root <项目目录>` 后面，按手头的问题选一条命令。
+
+| 想知道什么 | 先查什么 | 需要核对时 |
+| --- | --- | --- |
+| 这句业务用语写在哪？ | `panel ask search "业务用语" --content --brief` | 按命中路径和行号打开源码。默认查根面板，加 `--to 面板ID` 可查指定子面板。 |
+| 谁引用这个文件？ | `panel ask refs "面板ID:相对路径" --brief` | 选中一项，把原简报通过管道传给同一工作区的 `panel expand refs - --item 1`，读取该代保存的证据。 |
+
+通过 MCP 接手时，用 `workspace_overview(panel=".")` 看根面板入口。已知目标可直接用 `find_references(target=".:src/module.py", format="brief")`。需要原文时，将同条路由的 `target`、`generation_id` 和所选 `item` 传给 `expand_evidence`，其中 `generation_id` 对应参数 `generation`。下面的示例演示首次建库到更新后复查。
+
 ## 它能做什么
 
 - **从位置查到证据。** 查入口、配置和测试线索，定位同名文件，或查看引用和两层影响。返回路径、行号和可展开编号，并标出歧义、候选、截断与时效状态。
