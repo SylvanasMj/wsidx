@@ -39,6 +39,7 @@ def build_server(root: Path, query_cache=None):
     from pydantic import PositiveInt, StringConstraints
 
     from wsidx_core.cli import build_parser, main as wsidx_main
+    from wsidx_core.panel_views import brief_reply
     from wsidx_core.query_cache import QueryCache, SAMPLE_SECONDS
     from wsidx_core.panels import is_basename_query
     from wsidx_core.report import collect_records
@@ -100,6 +101,8 @@ def build_server(root: Path, query_cache=None):
                 code = 2
                 records.append({"rec": "error", "cmd": "panel", "exit_code": code,
                                 "message": "Invalid panel query arguments."})
+        if records:
+            records[0].pop("expand_from_stdin", None)
         return code, records
 
     def respond(payload) -> types.CallToolResult:
@@ -151,17 +154,19 @@ def build_server(root: Path, query_cache=None):
         limit: PositiveInt = 50, item: PositiveInt | None = None, occurrence: PositiveInt | None = None,
         format: Literal["full", "brief"] = "full",
     ) -> types.CallToolResult:
-        """Expand a generation-pinned view. Cross with brief returns candidate file locations. For refs, item and occurrence are 1-based."""
-        if format == "brief" and view != "cross":
-            return respond({"exit_code": 2, "message": "brief 适用于跨面板候选位置，请选 view='cross'"})
+        """Expand a generation-pinned view. Brief refs list incoming evidence locations; brief cross lists cross-panel candidates. Items and occurrences are 1-based."""
+        if format == "brief" and view == "audit":
+            return respond({"exit_code": 2, "message": "brief 适用于 refs 或 cross"})
         args = ["expand", f"--generation={generation}", f"--limit={limit}"]
         if item is not None:
             args.append(f"--item={item}")
         if occurrence is not None:
             args.append(f"--occurrence={occurrence}")
         code, records = run_panel(*args, "--", view, target)
-        if format == "brief" and code == 0:
+        if format == "brief" and code == 0 and view == "cross":
             return respond({"exit_code": code, **_brief_cross(target, generation, records, limit)})
+        if format == "brief" and code == 0 and view == "refs" and item is None:
+            records = [brief_reply("refs", records[0]["routes"], records[1:], "not-queried")]
         return respond({"exit_code": code, "records": records})
 
     @server.tool(annotations=read_only)
@@ -170,7 +175,7 @@ def build_server(root: Path, query_cache=None):
         include: Literal["none", "references", "impact"] = "none", limit: PositiveInt = 10,
         path: text | None = None, via: text | None = None,
     ) -> types.CallToolResult:
-        """Locate a file or literal. For impact, via selects a panel-relative first hop. Follow cross_from_first_hops to check other panels for candidate tests."""
+        """Locate a file or literal. For impact, via selects a panel-relative first hop. Follow first_hop.follow_up for its local incoming evidence or cross_from_first_hops for other panels."""
         errors = (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)
         try:
             if path is not None and (search != "path" or (query is not None and query != path)):

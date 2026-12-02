@@ -6,7 +6,7 @@ import re
 import unicodedata
 
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
-from wsidx_core.content_readers import record_content_state
+from wsidx_core.content_readers import CONTENT_MODULES, record_content_state
 
 
 def search_norm(value):
@@ -36,11 +36,24 @@ def _search_field_values(record, fields, root, modules, diag):
         if text is not None:
             diag["content_scanned"] += 1
             try:
-                diag["content_bytes_read"] += min(os.path.getsize(path), cap)
+                size = os.path.getsize(path)
+                diag["content_bytes_read"] += min(size, cap)
+                if size > cap and record.get("ext") not in CONTENT_MODULES:
+                    diag["content_prefix_only"] = diag.get("content_prefix_only", 0) + 1
             except OSError:
                 pass
+        else:
+            unavailable = diag.setdefault("content_unavailable", {})
+            unavailable[state] = unavailable.get(state, 0) + 1
         values["content"] = text or ""
     return {k: v for k, v in values.items() if k in fields}
+
+
+def first_literal_line(text, literal):
+    """Report a physical line only for an exact spelling in the same decoded source."""
+    offset = text.find(literal)
+    if offset >= 0:
+        return 1 + text.count("\n", 0, offset) + text.count("\r", 0, offset) - text.count("\r\n", 0, offset)
 
 
 def _search_match(term, values, allow_fuzzy=True):

@@ -16,28 +16,30 @@ Local workspace indexing for AI coding assistants. Find entry points, trace refe
 
 ## 跑一次示例
 
-在仓库目录打开终端，使用 Python 3.10 或更新版本。示例包含三个文件，`app.py` 调用 `checkout.py`，后者从 `pricing.py` 导入计价函数。
+需要已安装 Python 3.10 或更新版本。Windows 在仓库目录打开 PowerShell，使用随包的 `.\wsidx.cmd`。如果启动器找不到解释器，可将 `WSIDX_PYTHON` 设为已安装的 `python.exe` 完整路径。macOS 和 Linux 将下面各条命令开头的 `.\wsidx.cmd` 换成 `python3 wsidx.py`。
 
-```text
-python wsidx.py --root examples/checkout project enable --storage sqlite
-python wsidx.py --root examples/checkout panel ask refs pricing.py --brief
+示例里的 `app.py` 调用 `checkout.py`，后者从 `pricing.py` 导入计价函数。
+
+```powershell
+.\wsidx.cmd --root examples/checkout project enable --storage sqlite
+.\wsidx.cmd --root examples/checkout panel ask refs pricing.py --brief
 ```
 
 简报会列出 `checkout.py:1` 和展开编号。把简报传给下一条命令，可沿用它的索引代际读取该处原文片段。
 
 ```powershell
-python wsidx.py --root examples/checkout panel ask refs pricing.py --brief |
-    python wsidx.py --root examples/checkout panel expand refs - --item 1 --occurrence 1
+.\wsidx.cmd --root examples/checkout panel ask refs pricing.py --brief |
+    .\wsidx.cmd --root examples/checkout panel expand refs - --item 1 --occurrence 1
 ```
 
 原文是 `from pricing import apply_tax`。接入 MCP 后，可调用 `workspace_workflow`，用 `{"path":"pricing.py","include":"impact","via":"checkout.py"}` 查这条分支。示例的直接引用是 `checkout.py:1`，第二层是 `app.py:1`。
 
-要试一次维护，在示例中新增一个调用方，然后把这个路径交给索引。下面的创建命令会保护已有的同名文件。
+要试一次维护，在示例目录新建 `quote_preview.py`，写入 `from pricing import apply_tax`。PowerShell 可用下面第一条命令创建文件，遇到同名文件会报错。文件保存后，运行后两条命令更新索引并复查。
 
-```text
-python -c "with open('examples/checkout/quote_preview.py', 'x', encoding='utf-8') as f: f.write('from pricing import apply_tax\n')"
-python wsidx.py --root examples/checkout project update quote_preview.py
-python wsidx.py --root examples/checkout panel ask refs pricing.py --brief
+```powershell
+New-Item -ItemType File -Path examples/checkout/quote_preview.py -Value 'from pricing import apply_tax' -ErrorAction Stop
+.\wsidx.cmd --root examples/checkout project update quote_preview.py
+.\wsidx.cmd --root examples/checkout panel ask refs pricing.py --brief
 ```
 
 更新结果的 `audit` 给出实际读取的源码和 SQLite 库路径。复查会同时看到原有的 `checkout.py:1` 和新增的 `quote_preview.py:1`。

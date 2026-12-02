@@ -39,8 +39,9 @@ def compact_route(status, record=None):
     if probe := record.get("stale_probe"):
         route["stale_probe"] = {key: probe[key] for key in ("state", "checked", "changed", "unknown", "error")
                                 if key in probe}
-    if "content_scanned" in record:
-        route["content_scanned"] = record["content_scanned"]
+    for key in ("content_scanned", "content_unavailable", "content_prefix_only"):
+        if key in record:
+            route[key] = record[key]
     if doc := record.get("document_content"):
         route["document_content"] = doc.get("counts", {})
     return route
@@ -75,7 +76,15 @@ def reference_state(record):
     return {} if state == "verified" else {"verification_state": state}
 
 
-def brief_reply(command, routes, replies, cross_state):
+def content_location(row):
+    """Deliver one navigation point; ranking can also match paths or indexed headings."""
+    match = next((m for m in row["matched_by"] if "content_line" in m), None)
+    if match:
+        return {"path": row["path"], "line": match["content_line"], "term": match["term"]}
+    return {"path": row["path"], "matched_fields": list(dict.fromkeys(m["field"] for m in row["matched_by"]))}
+
+
+def brief_reply(command, routes, replies, cross_state, *, content=False):
     by_panel = defaultdict(list)
     for row in replies:
         record = row["record"]
@@ -86,7 +95,11 @@ def brief_reply(command, routes, replies, cross_state):
         panel = route["panel"]
         result = brief_route(route)
         rows = by_panel[panel]
-        if command == "search":
+        if content:
+            result["matches"] = [content_location(row) for row in rows]
+            result.update((k, route[k]) for k in ("content_scanned", "content_unavailable", "content_prefix_only")
+                          if k in route)
+        elif command == "search":
             result["paths"] = [row["path"] for row in rows]
         else:
             expandable = bool(route.get("resolved") and route.get("generation_id"))

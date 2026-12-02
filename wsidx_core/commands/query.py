@@ -5,14 +5,14 @@ import time
 from collections import Counter
 
 from wsidx_core.content_profile import HEAD_CAP_MB
-from wsidx_core.content_readers import AnalysisModules, record_content_state
+from wsidx_core.content_readers import AnalysisModules, CONTENT_MODULES, record_content_state
 from wsidx_core.edge_access import scan_edges
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
 from wsidx_core.freshness import workspace_changes
 from wsidx_core.generation_store import is_sqlite_index
 from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.report import cover, emit, note
-from wsidx_core.search import search_norm, search_terms, _search_field_values, _search_match
+from wsidx_core.search import first_literal_line, search_norm, search_terms, _search_field_values, _search_match
 from wsidx_core.store import IndexView, incoming_edge_reader, index_dir, load_index
 from wsidx_core.workspace_scan import load_ignore, walk
 
@@ -136,6 +136,10 @@ def cmd_search(args):
         for x in matched:
             x.pop("_tier", None)
             x.pop("_score", None)
+            if values.get("content") and record.get("ext") not in CONTENT_MODULES:
+                line = first_literal_line(values["content"], x["term"])
+                if line is not None:
+                    x["content_line"] = line
         candidates.append((tier_key, -len(matched), -score,
                            search_norm(record["path"]), record["path"], score, matched, record))
     candidates.sort(key=lambda x: x[:5])

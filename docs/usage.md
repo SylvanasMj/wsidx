@@ -65,7 +65,9 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 & $entry --root $project panel ask check '后端/登录:config.py'
 ```
 
-`panel ask` 支持 `context`、`search`、`refs` 和 `check`。文件查询可直接给总面板相对路径，或用 `面板ID:文件路径` 精确指定。任务词可以按登记的名称和主题路由。`--all` 显式查询整棵树，`search --content` 读取命中面板的正文。AI 可以通过 `schema` 读取实际参数和调用流程。
+`panel ask` 支持 `context`、`search`、`refs` 和 `check`。文件查询可直接给总面板相对路径，或用 `面板ID:文件路径` 精确指定。一般任务词可以按登记的名称和主题路由。AI 可以通过 `schema` 读取实际参数和调用流程。
+
+从总面板执行 `panel ask search '要找的文字' --content --brief` 会读取根面板已收录的文件。用 `--to 面板ID` 指定子面板，用 `--all` 搜整棵树，也可用 `--topic` 限定主题。每个已查询面板给出实际读到正文的文件数 `content_scanned` 和命中的 `matches`。普通文本中能逐字定位的词附首个命中行。仅匹配文件名、标题、模糊词或提取文稿时列出匹配字段。部分文件无法读取或只读了开头时，简报会给出相应数量。
 
 `refs` 和 `check` 会查看沿路上级面板已发布的路径和模块名证据，也会查显式依赖目标面板的直接关联方。JavaScript 和 TypeScript 相对导入省略扩展名时，可回查同路径文件和目录入口。Python 分析模块也能收录可以从字符串字面量确定模块名的 `importlib.import_module` 调用。跨面板结果会带面板、文件、行号和原文，并标为候选。`check` 会从候选文件继续找该面板里的相关测试。用 `--local` 只查已路由的面板。实际执行测试可在对应目录调用 `wsidx check --run`。
 
@@ -109,7 +111,9 @@ Python 项目常把源码放在 `src/` 下。可将 `src/` 整层登记为子面
 & $entry --root $project panel expand refs '后端/登录:config.py' --generation $generation --item 5 --occurrence 2
 ```
 
-`--item` 选定一条关系。省略 `--occurrence` 会交付该关系全部已存的出现位置及片段。也可把唯一目标的 refs 简报通过管道传给 `panel expand refs - --item 1 --occurrence 1`。该次展开交付索引中的原文片段。需要完整一行时按返回的路径与行号打开源码。查单项时列表中其他关系的数量仍可见。`new_paths=not-checked` 表示本次抽查范围是已有清单；需要确认新增时运行 `stale` 或上报已知变更。引用中的 `verification_state` 省略时表示 `verified`。`cross_panel=deferred` 提示可另取跨面板候选。完整审计由 `panel expand audit` 读取。
+`--item` 选定一条关系。省略 `--occurrence` 会交付该关系全部已存的出现位置及片段。若 CLI 简报列出一个目标及可展开的引用，`expand_from_stdin` 给出管道右侧的命令参数。把原简报传给同一工作区的 `panel expand refs - --item 3`，即可按原代际打开第 3 条。需要完整一行时按返回的路径与行号打开源码。查单项时列表中其他关系的数量仍可见。`new_paths=not-checked` 表示本次抽查范围是已有清单；需要确认新增时运行 `stale` 或上报已知变更。引用中的 `verification_state` 省略时表示 `verified`。`cross_panel=deferred` 提示可另取跨面板候选。完整审计由 `panel expand audit` 读取。
+
+CLI 的 `impact 文件路径 --brief` 返回同一批影响证据，以及各层的可用性、返回数量和截断状态。需要 Git 历史和候选层的完整诊断时，运行 `impact 文件路径`。
 
 `panel expand refs` 和 `refs --occurrences` 返回同一关系的首条原文及 `additional_occurrences`。`count` 仍按出现次数计数，查询的 `--limit` 按关系条数计数。只有计数的旧记录会报告 `occurrences_complete=false`，用新版建库后可补齐原文。Python 导入分析可还原 `sys.path.insert(0, str(Path(__file__).resolve().parents[n]))` 这种脚本内声明的路径，候选目标仍来自当前索引的文件范围。
 
@@ -166,6 +170,8 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 已经知道要检查哪条链时，用 `workspace_workflow(path="src/pricing.py", include="impact", via="src/checkout.py")`。`via` 是同一面板内直接引用目标的路径，查询只沿这条直接引用继续向外查一层，跨面板证据可另行展开。`graph_access` 给出参与计算的目标和关系数。结果的 `item` 与同代普通引用查询共用编号。
 
 `first_hop` 标出该代索引是否确认这次静态导入。第一跳未确认时核对该文件的导入，已确认时可看证据行和面板内已知的第二跳数量。寻找其他面板的测试时，按 `cross_from_first_hops` 给出的目标和参数调用 `expand_evidence`，可选 `format="brief"`。返回的跨面板候选附来源面板与行号；测试是否实际执行到目标函数还需查断言或运行验证。
+
+如果第一跳有其他类型的引用证据，例如 JS 打包清单写出了目标文件名，且现场检查通过，`first_hop.follow_up` 会给出下一次 MCP 调用。原样传入其中的 `tool` 和 `arguments`，可在同一面板和索引代际查谁引用了这个打包文件，再按行核对两段关系。打包清单列出某个模块与启动脚本实际加载该模块是两种不同的证据。
 
 对当前不显示 MCP 进度的 Codex，可以把同一已知路径的纯定位调用和需要的补充调用放进一个并行批次。两个结果分别完成，在原任务中使用。查询复用已发布索引，项目实时更新可单独开启。
 

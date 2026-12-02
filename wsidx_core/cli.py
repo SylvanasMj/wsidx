@@ -218,7 +218,7 @@ def cmd_schema(args):
                        "⇒ 要「当前任务下的可信影响面」请用 **`impact`**（分层 + 每层报完整性）；"
                        "`chain` 只适合**小范围精确多跳**（例如确认一条具体链路）"},
               {"name": "impact", "args": ["<路径|任务词>", "--limit N", "--top N",
-                                           "--with-candidates", "--seed-limit N"],
+                                           "--with-candidates", "--seed-limit N", "--brief"],
                 "does": "★★ **影响分析**：返回「当前任务下**可信影响面**」，按关系类型**分层**。"
                         "★ 四层 = Direct(reference/dependency) · Risk(constraint/validation) · "
                         "Historical(co-change) · Candidate(semantic)。"
@@ -453,6 +453,7 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     # ★★ Lattice 第三期 ④：**Impact Analysis** —— 「当前任务下的可信影响面」（按关系类型分层）
     im = sub.add_parser("impact", help="影响分析：按关系类型分层的可信影响面（★ 不是全部影响）")
     im.add_argument("target", help="种子：可解析的路径，或能命中 path/head 的任务词")
+    im.add_argument("--brief", action="store_true", help="保留逐条证据，用简短状态说明各层的范围")
     im.add_argument("--limit", type=int, default=50,
                     help="Direct 层最多显示多少个邻居（默认 50；超限会在该层报 truncated）")
     im.add_argument("--top", type=int, default=20, help="Historical 层最多显示多少条")

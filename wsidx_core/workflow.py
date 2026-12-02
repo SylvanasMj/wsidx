@@ -341,6 +341,11 @@ def _scoped_impact(root, target, via, limit):
             first_hop = {"state": "indexed-reference-only", "form": edge.get("form"), "line": edge.get("line"),
                          "verification_state": edge.get("verification_state") or "unknown",
                          "message": "索引记录了第一跳的引用证据。二跳仅沿已确认的静态 Python 导入继续，此处停止。"}
+            if not issues and all(check.get("index_state") == "unchanged" for check in statuses):
+                first_hop["message"] += "可按 follow_up 查看当前面板内谁引用了这个第一跳文件，再核对来源行。"
+                first_hop["follow_up"] = {"tool": "expand_evidence", "arguments": {
+                    "view": "refs", "target": f"{panel.id}:{branch}", "generation": generation,
+                    "format": "brief", "limit": limit}}
         elif _location(tree, panel, branch) is None:
             first_hop = {"state": "via-not-located", "message": "在当前面板范围内未定位到指定的第一跳文件。"}
         elif record(branch) is None:

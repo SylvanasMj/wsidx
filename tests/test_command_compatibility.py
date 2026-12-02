@@ -5,6 +5,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_correctness_milestone import TRIALBENCH, current_index_dir, make_workspace, run_cli
 
@@ -140,6 +141,33 @@ class CommandCompatibilityTests(unittest.TestCase):
         self.assertEqual(candidates[0]["status"], "unverified")
         self.assertEqual(candidates[0]["verification_state"], "candidate")
         self.assertEqual(current_index_dir(self.root), generation)
+
+    @patch("wsidx_core.commands.graph.git_commits", return_value=(None, "Git history unavailable"))
+    def test_brief_impact_keeps_evidence_bounds_and_skipped_layer_states(self, _history):
+        self.write("other.py", "from config import VALUE\n")
+        self.write("settings.js", "module.exports = {};\n")
+        self.write("launch.cjs", 'const config = require("./settings.js");\n')
+        for store in ("jsonl", "sqlite"):
+            with self.subTest(store=store):
+                self.call("project", "enable", "--storage", store)
+                args = ("impact", "config.py", "--limit", "1")
+                full = self.call(*args)
+                brief = self.call(*args, "--brief")
+                self.assertEqual([r for r in full if r["rec"] == "row2"], [r for r in brief if r["rec"] == "row2"])
+                layers = {r["layer"]: r for r in brief if r["rec"] == "row"}
+                self.assertTrue(layers["Direct"]["truncated"])
+                self.assertEqual("empty-not-enabled", layers["Candidate"]["completeness"])
+                self.assertEqual("empty-by-construction", layers["Risk"]["completeness"])
+                self.assertEqual("unavailable", layers["Historical"]["completeness"])
+                self.assertEqual("brief", brief[0]["format"])
+                self.assertNotIn("coverage", brief[0])
+                direct = next(row for row in self.call("impact", "settings.js", "--brief") if row["rec"] == "row2")
+                self.assertEqual(("launch.cjs", "settings.js", 1), (direct["from"], direct["to"], direct["line"]))
+                self.write(".wsidx/candidates.jsonl", json.dumps({"from": "guide.md", "to": "config.py"}) + "\n")
+                candidates = self.call(*args, "--brief", "--with-candidates")
+                row = next(r for r in candidates if r.get("layer") == "Candidate" and r["rec"] == "row2")
+                self.assertEqual("unverified", row["status"])
+                self.assertEqual("candidate", row["verification_state"])
 
     def test_node_reads_candidate_and_confirmed_channels(self):
         self.call("build")

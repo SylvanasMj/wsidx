@@ -21,7 +21,7 @@ from wsidx_core.panel_access import (
 )
 from wsidx_core.panel_links import anchor_candidates, target_keys
 from wsidx_core.panel_views import (
-    brief_reply, brief_route, compact_reply, compact_route, first_hop_targets, reference_state,
+    brief_reply, brief_route, compact_reply, compact_route, content_location, first_hop_targets, reference_state,
 )
 from wsidx_core.panels import (
     PanelBusyError, PanelConfigError, child_directory, is_basename_query, panel_boundaries, panel_id, panel_lock,
@@ -85,11 +85,11 @@ def add_panel_parser(sub):
     routes.add_argument("--all", action="store_true", help="查整个树")
     ask.add_argument("--local", action="store_true", help="跳过跨面板候选")
     ask.add_argument("--graph-only", action="store_true", help="check 仅按索引关系选测")
-    ask.add_argument("--content", action="store_true", help="search 时读取选中面板的正文")
+    ask.add_argument("--content", action="store_true", help="search 时读取选中面板的正文，默认仅当前根面板")
     ask.add_argument("--exact", action="store_true", help="search 时只匹配完整文件名或相对路径")
     summary = ask.add_mutually_exclusive_group()
     summary.add_argument("--compact", action="store_true", help="search 或 refs 的简明首屏，跨面板引用按需展开")
-    summary.add_argument("--brief", action="store_true", help="context 的入口和测试、精确 search 或 refs 的位置")
+    summary.add_argument("--brief", action="store_true", help="context 的入口和测试、精确/正文 search 或 refs 的位置")
     summary.add_argument("--full", action="store_true", help="context 的完整目录、配置声明和诊断")
     ask.add_argument("--limit", type=int, help="每个面板及其关联结果的展示上限")
 
@@ -151,6 +151,8 @@ def _routes(tree, args):
         return [(panel, query) for panel in panels], "explicit"
     if args.all:
         return [(panel, query) for panel in tree.walk()], "all"
+    if args.content and args.topic is None:
+        return [(tree.top, query)], "root"
     if args.exact and is_basename_query(args.query) and args.topic is None:
         return [(panel, query) for panel in tree.walk()], "basename"
     if args.topic is not None or (not is_path and query):
@@ -312,8 +314,8 @@ def _ask(tree, args, parser, dispatch):
         raise PanelRequestError("--content 适用于 search")
     if args.exact and (args.command != "search" or args.content):
         raise PanelRequestError("--exact 适用于按文件名或路径查询的 search")
-    if args.brief and args.command == "search" and not args.exact:
-        raise PanelRequestError("search --brief 需要 --exact")
+    if args.brief and args.command == "search" and not (args.exact or args.content):
+        raise PanelRequestError("search --brief 需要 --exact 或 --content")
     if compact and args.command not in ("search", "refs") and not overview_brief:
         if args.brief:
             raise PanelRequestError("--brief 适用于 search 或 refs")
@@ -343,6 +345,10 @@ def _ask(tree, args, parser, dispatch):
                                   exact_field=exact_field, exact_path=exact_path,
                                   overview_brief=overview_brief, graph_only=args.graph_only)
             status["exit_code"] = code
+            if args.content and not compact and code == 0:
+                status["content_scanned"] = records[0]["content_scanned"]
+                if len(records) > 1:
+                    status["first_match"] = content_location(records[1])
             if code not in (0, 5):
                 status["state"] = "query-error"
             issues |= code == 5
@@ -371,6 +377,17 @@ def _ask(tree, args, parser, dispatch):
             if owner in checks and owner in empty_owners:
                 route.update(_check_followup(owner, *checks[owner]))
     summary = {}
+    if args.content and routes and not any(status.get("exit_code") == 0 for status in snapshots):
+        if any(status["state"] == "query-error" for status in snapshots):
+            summary["message"] = "正文搜索未能完成。请查看 routes 中的错误信息。"
+        else:
+            summary["message"] = "所选面板不可查询，未执行正文搜索。请查看 routes 中的状态和维护提示。"
+    elif args.content and (not routes or (route_by == "root" and snapshots[0]["panel_boundaries"])):
+        selector = "--all" if routes else "--to=."
+        limits = [f"--limit={args.limit}"] if args.limit is not None else []
+        summary["hint"] = ["panel", "ask", "--content", "--brief", selector, *limits, "--", "search", args.query]
+        summary["message"] = ("本次正文搜索仅查根面板，子面板可按需另查。"
+                              if routes else "未路由到面板，未执行正文搜索。可指定面板重试。")
     if overview_brief:
         summaries = {reply["panel"]: reply["record"] for reply in replies}
         for route in snapshots:
@@ -388,16 +405,23 @@ def _ask(tree, args, parser, dispatch):
         pinned = {route["panel"].casefold() for route in snapshots if route.get("generation_id")}
         cross_state = "deferred" if pinned.intersection(targets) else ("unavailable" if targets else "not-queried")
         if args.brief and not partial and routes:
-            emit(brief_reply(args.command, snapshots, replies, cross_state))
+            brief = brief_reply(args.command, snapshots, replies, cross_state, content=args.content)
+            if args.content:
+                brief.update(route_by=route_by, **summary)
+            if args.command == "refs" and len(brief["routes"]) == 1:
+                route = brief["routes"][0]
+                if route.get("target") and route["references"]:
+                    brief["expand_from_stdin"] = ["panel", "expand", "refs", "-", "--item", "1"]
+            emit(brief)
             return 0
-        summary = {"format": "compact", "cross_panel": cross_state, "expand_views": EXPAND_VIEWS if pinned else []}
+        summary.update(format="compact", cross_panel=cross_state, expand_views=EXPAND_VIEWS if pinned else [])
     emit({"rec": "meta", "cmd": "panel ask", "command": args.command, "query": args.query,
           "route_by": route_by, "routes": snapshots, "related_panels": related,
           "route_errors": [{"panel": panel, "state": state, "message": message}
                            for panel, (state, message) in tree.errors.items()],
           "partial": partial, "matched": bool(routes),
           **summary,
-          **({"hint": ["panel", "list"]} if not routes else {})})
+          **({"hint": ["panel", "list"]} if not routes and "hint" not in summary else {})})
     for row in replies + cross:
         emit(row)
     if failures.intersection(("query-error", "unreadable-index", "unreadable-registry")):

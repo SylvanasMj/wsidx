@@ -6,6 +6,7 @@ import re
 from wsidx_core.channels import load_candidates
 from wsidx_core.cochange import git_commits, cochange_pairs, cochange_metrics, orient_cochange
 from wsidx_core.contracts import CANDIDATES_FILE
+from wsidx_core.freshness import brief_status
 from wsidx_core.generation_store import is_sqlite_index
 from wsidx_core.graph import edge_type_of, representative_edge_key
 from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
@@ -343,6 +344,20 @@ def cmd_chain(args):
     return 0
 
 
+def _emit_brief_impact(record):
+    if record["rec"] == "row2":
+        emit(record)
+        return
+    if record["rec"] == "meta":
+        keys = ("rec", "cmd", "target", "seed_mode", "seeds", "ambiguous", "candidates", "hint")
+        header = {key: record[key] for key in keys if key in record}
+        emit({**header, "format": "brief", "scope": "indexed-layers", **brief_status(record)})
+        return
+    keys = ("rec", "layer", "completeness", "total_known", "returned", "truncated",
+            "reliable", "degenerate", "pairs_before_threshold", "candidates_file_diag")
+    emit({key: record[key] for key in keys if key in record})
+
+
 def cmd_impact(args):
     """★★ Lattice 第三期 ④：**Impact Analysis** —— 返回「当前任务下的**可信影响面**」，按关系类型分层。
 
@@ -364,6 +379,7 @@ def cmd_impact(args):
       3. ★ **顶层明说"这不是完整影响面"** ——
          因为「完整性」是**逐层**的，**不存在**一个全局的"全部影响" ✗✓
     """
+    write = _emit_brief_impact if args.brief else emit
     root = os.path.abspath(args.root)
     idx = load_index(args, need_edges=True)
     if not idx:
@@ -375,7 +391,7 @@ def cmd_impact(args):
     seeds, seed_mode, terms = [], None, []
     match = resolve_candidates(man, target)
     if match["ambiguous"]:
-        emit(cover(meta, "impact", ["manifest:path"], 0, {"target": target, "seed_mode": "ambiguous-path",
+        write(cover(meta, "impact", ["manifest:path"], 0, {"target": target, "seed_mode": "ambiguous-path",
                    "ambiguous": True, "candidates": match["candidates"], "seeds": [], "seeds_count": 0,
                    "hint": "请指定候选项的工作区相对路径。"}, man=man))
         return 0
@@ -392,7 +408,7 @@ def cmd_impact(args):
         seed_mode = "task-terms"
         seeds = seeds[:args.seed_limit]
     if not seeds:
-        emit(cover(meta, "impact", ["edges.jsonl"], 0,
+        write(cover(meta, "impact", ["edges.jsonl"], 0,
                    {"target": target, "seed_mode": seed_mode, "terms": terms,
                     "claim": "★ 本次**没有任何种子节点** ⇒ 下面是空的，"
                              "但**这不等于**「没有影响」—— 只是没找到起点 ✗✓",
@@ -427,7 +443,7 @@ def cmd_impact(args):
                 if nb and nb != s:
                     direct.setdefault(nb, []).append((e, dirn))
 
-    emit(cover(meta, "impact", ["edges.jsonl", "manifest:path", "manifest:head"], len(direct),
+    write(cover(meta, "impact", ["edges.jsonl", "manifest:path", "manifest:head"], len(direct),
                {"target": target, "seed_mode": seed_mode, "terms": terms or None,
                 "seeds": seeds, "seeds_count": len(seeds),
                 "edges_read": len(edges),
@@ -442,7 +458,7 @@ def cmd_impact(args):
     # ══ Direct 层 ══
     tot_d = len(direct)
     ret_d = sorted(direct.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:args.limit]
-    emit({"rec": "row", "layer": "Direct", "what": "reference / dependency",
+    write({"rec": "row", "layer": "Direct", "what": "reference / dependency",
           "total_known": tot_d, "returned": len(ret_d),
           "truncated": tot_d > len(ret_d),
           "not_included_reason": None if tot_d == len(ret_d) else
@@ -453,19 +469,18 @@ def cmd_impact(args):
           "note": "本层观察到 %d 条 dependency。依赖覆盖见 coverage.forms。" % n_dep})
     for nb, evs in ret_d:
         e, dirn = min(evs, key=lambda item: representative_edge_key((item[1], item[0])))
-        emit({"rec": "row2", "layer": "Direct", "path": nb,
+        write({"rec": "row2", "layer": "Direct", "path": nb,
               "direction": dirn,
               "from": e["from"], "to": e["to"],
               "evidence_class": e.get("evidence_class"), "edge_type": e.get("edge_type"),
               "verification_state": e.get("verification_state"),
               "snippet": e.get("snippet"), "token_literal": e.get("token_literal"),
-              **({"line": e["line"], "source_reader": e["source_reader"]}
-                 if e.get("source_reader") else {})})
+              **{key: e[key] for key in ("line", "source_reader") if e.get(key) is not None}})
 
     # ══ Risk 层 ══（★ ④-1 的核心：**空也要说清为什么空**）
     n_risk = sum(1 for e in edges
                  if (e.get("edge_type") or "") in ("constraint", "validation"))
-    emit({"rec": "row", "layer": "Risk", "what": "constraint / validation",
+    write({"rec": "row", "layer": "Risk", "what": "constraint / validation",
           "total_known": n_risk, "returned": 0,
           "truncated": False,
           "not_included_reason":
@@ -480,7 +495,7 @@ def cmd_impact(args):
     # ══ Historical 层 ══（④-5：cochange 自报不可靠时必须**透传**该声明）
     commits, gerr = git_commits(root, args.commits)
     if commits is None:
-        emit({"rec": "row", "layer": "Historical", "what": "co-change",
+        write({"rec": "row", "layer": "Historical", "what": "co-change",
               "total_known": None, "returned": 0, "truncated": False,
               "not_included_reason":
                   "★ 信号源**不可用**：%s ⇒ ★ 这【不代表】文件之间没有耦合，"
@@ -530,7 +545,7 @@ def cmd_impact(args):
         hist_total = len(hist)
         hist = hist[:args.top]
         distinct_lift = len({round(metrics["lift"], 3) for _, _, metrics, _ in hist})
-        emit({"rec": "row", "layer": "Historical", "what": "co-change",
+        write({"rec": "row", "layer": "Historical", "what": "co-change",
               "total_known": hist_total, "returned": len(hist),
               "truncated": len(hist) < hist_total,
               "pairs_before_threshold": pairs_before_threshold,
@@ -549,13 +564,13 @@ def cmd_impact(args):
               "★ 信号**退化**：上榜对的 lift 只有 %d 个不同取值 ⇒ **没有区分度**，"
               "次序无意义 ✗✓" % distinct_lift})
         for neighbor, confidence, metrics, co_commits in hist:
-            emit({"rec": "row2", "layer": "Historical", "path": neighbor,
+            write({"rec": "row2", "layer": "Historical", "path": neighbor,
                   "confidence": round(confidence, 3), "lift": round(metrics["lift"], 3),
                   "support": round(metrics["support"], 4), "co_commits": co_commits})
 
     # ══ Candidate 层 ══（④-4：行必须带 source + status:unverified）
     if not args.with_candidates:
-        emit({"rec": "row", "layer": "Candidate", "what": "semantic / inferred",
+        write({"rec": "row", "layer": "Candidate", "what": "semantic / inferred",
               "total_known": None, "returned": 0, "truncated": False,
               "not_included_reason":
                   "★ **本次未读**（未传 `--with-candidates`）—— 候选通道**默认不读**是设计，"
@@ -567,7 +582,7 @@ def cmd_impact(args):
         idiag = {}          # ★ 判据 `目标21`：候选文件读入统计
         for s in seeds:
             crows.extend(load_candidates(root, s, idiag))
-        emit({"rec": "row", "layer": "Candidate", "what": "semantic / inferred",
+        write({"rec": "row", "layer": "Candidate", "what": "semantic / inferred",
               "total_known": len(crows), "returned": len(crows), "truncated": False,
               "not_included_reason": None if crows else
               "★ 已读候选文件，但**没有**指向本次种子的候选 —— 这是「没有」，不是「没读」✗",
@@ -581,7 +596,7 @@ def cmd_impact(args):
               "boundary": "★★ 候选**永远**是 unverified —— 工具只保证「候选不冒充证据」，"
                           "**不保证候选是对的** ✗✓"})
         for c in crows:
-            emit(dict(c, rec="row2", layer="Candidate",
+            write(dict(c, rec="row2", layer="Candidate",
                       status="unverified", verification_state="candidate",
                       source=CANDIDATES_FILE))
     return 0
