@@ -31,6 +31,7 @@ _COMMAND_MODULES = {
     **dict.fromkeys(("focus", "ensure"), "commands.task"),
     **dict.fromkeys(("context", "check"), "commands.assist"),
     "node": "commands.node",
+    "line": "commands.source",
     **dict.fromkeys(("index", "cochange"), "commands.control"),
 }
 
@@ -190,7 +191,9 @@ def cmd_schema(args):
           "commands": [
               {"name": "build", "args": ["--force", "--content-cap-mb N"],
                "does": "遍历工作区，产出 manifest.jsonl(L0清单) + edges.jsonl(L2引用图) + meta.json(口径)"},
-              {"name": "find", "args": ["<词>", "--limit N", "--kind doc|code|binary|other", "--content"],
+              {"name": "line", "args": ["<相对路径或 panel:path>", "<行号>", "--end-line N"],
+               "does": "读取当前 Python 文件的指定行、所属定义和静态线索。不导入代码，也不运行测试。"},
+              {"name": "find", "args": ["<词>", "--limit N", "--kind doc|code|binary|other", "--content", "--brief"],
                "does": "默认查文件路径与摘要。--content 扩展至正文，--kind 可限定文件类别。"},
               {"name": "context", "args": ["--limit N"], "does": "列出项目的入口、配置与测试线索。"},
               {"name": "check", "args": ["<路径>", "--brief", "--limit N", "--task WORDS [--cases] | --graph-only", "--run PROGRAM ..."],
@@ -360,7 +363,12 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
                    help="增量重建：复用 mtime+size 未变文件的清单与边；"
                         "★ 若名字表（含同名候选名单）有任何变化 ⇒ 自动退回全量")
 
-    f = sub.add_parser("find", help="检索")
+    line = sub.add_parser("line", help="从 Python 行号找所属类、函数和导入线索，读取当前文件")
+    line.add_argument("path", help="工作区相对路径或 panel:path")
+    line.add_argument("line", type=int, help="行号，从 1 开始")
+    line.add_argument("--end-line", type=int, help="同时展开到指定行（含），长段按页返回")
+
+    f = sub.add_parser("find", help="在当前面板查路径和摘要。跨面板正文用 panel ask search 关键词 --content --all --brief")
     f.add_argument("word")
     # ★ 默认 50：原先 40 是**无依据**的，且与 `refs` 的默认 50 不一致 ✗✓
     #   统一为 50 的依据：与 refs 对齐，避免"同一类限流参数两个值"造成的困惑；
@@ -368,12 +376,13 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     f.add_argument("--limit", type=int, default=50)
     f.add_argument("--kind", default=None, choices=["doc", "code", "binary", "other"])
     f.add_argument("--content", action="store_true", help="额外读取当前面板的正文")
+    f.add_argument("--brief", action="store_true", help="简报列出命中路径与匹配来源，查正文仍需 --content")
 
     se = sub.add_parser("search", help="模糊/联合候选搜索（只读 manifest，不产生边）")
     se.add_argument("query", help="一个或多个空格/逗号分隔的词")
     mode = se.add_mutually_exclusive_group()
     mode.add_argument("--all", "--all-terms", dest="all_terms", action="store_true",
-                      help="所有词必须在同一候选文件中命中（默认 ANY）")
+                      help="要求同时命中全部词。跨面板搜索请用 panel ask search 关键词 --content --all --brief")
     mode.add_argument("--literal", action="store_true", help="只查正文中连续的原文，区分大小写，不分词")
     se.add_argument("--scope", default=None, help="路径前缀范围，如 forge_weight_module")
     se.add_argument("--field", choices=["path", "basename", "head", "content"],
@@ -662,7 +671,7 @@ def main(argv=None, *, parser=None, client=None):
         ap = build_parser(include_panel=show_help or "panel" in argv, include_tune=show_help or "tune" in argv,
                           include_project=show_help or "project" in argv)
     style = None
-    if os.environ.get("WSIDX_ADAPT", "off") != "off":
+    if os.environ.get("WSIDX_ADAPT") != "off":
         from wsidx_core.presentation import choose, introduction
 
         style = choose(client)
@@ -673,7 +682,7 @@ def main(argv=None, *, parser=None, client=None):
     if not args.cmd:
         (ap if show_help else build_parser()).print_help()
         return 0
-    if args.cmd in ("context", "check") and args.limit < 0:
+    if args.cmd in ("context", "check", "find") and args.limit < 0:
         ap.error("--limit 必须大于或等于 0")
     if args.cmd == "search":
         if args.exact and (args.content or args.literal or args.field not in (None, "path", "basename")):
@@ -681,7 +690,7 @@ def main(argv=None, *, parser=None, client=None):
         if args.literal and (args.field not in (None, "content") or not args.query.strip()):
             ap.error("--literal 仅支持非空正文查询")
         if args.brief and not (args.content or args.literal or args.field == "content"):
-            ap.error("search --brief 需要 --content、--literal 或 --field content")
+            ap.error("search --brief 需要 --content、--literal 或 --field content。跨面板请用 panel ask search 关键词 --content --all --brief")
         if args.limit is None:
             args.limit = 10 if args.brief else 50
         if args.limit < 0:

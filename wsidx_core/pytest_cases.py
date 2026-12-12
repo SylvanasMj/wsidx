@@ -5,6 +5,9 @@ import ast
 
 _BLOCK_LIMIT = 4
 _SAMPLE_LIMIT = 4
+_COMPLETE_CASE_LIMIT = 12
+_COMPLETE_LINE_LIMIT = 12
+_COMPLETE_BYTE_LIMIT = 640
 _INSPECT_LIMIT = 128
 _PARAMETER_LIMIT = 16
 _SNIPPET_LIMIT = 240
@@ -78,8 +81,6 @@ def _contrast_pairs(rows, argnames, parameter_count, pytest_names):
 
 
 def _samples(rows, argnames, parameter_count, pytest_names):
-    if len(rows) <= _SAMPLE_LIMIT:
-        return rows
     selected = set()
     for pair in _contrast_pairs(rows, argnames, parameter_count, pytest_names):
         if len(selected.union(pair)) <= _SAMPLE_LIMIT:
@@ -110,6 +111,18 @@ def _source_case(node, lines):
     return result
 
 
+def _short_table(block, lines):
+    if block["state"] != "static" or block["case_count"] > _COMPLETE_CASE_LIMIT:
+        return False
+    start, end = block["start_line"], block["end_line"]
+    if end - start >= _COMPLETE_LINE_LIMIT:
+        return False
+    table_lines = lines[start - 1:end]
+    if sum(map(len, table_lines)) + end - start > _COMPLETE_BYTE_LIMIT:
+        return False
+    return len("\n".join(table_lines).encode("utf-8")) <= _COMPLETE_BYTE_LIMIT
+
+
 def _block(call, lines, pytest_names):
     argnames, values = _arguments(call)
     names = _parameter_names(argnames)
@@ -134,8 +147,10 @@ def _block(call, lines, pytest_names):
         if len(rows) > _INSPECT_LIMIT:
             half = _INSPECT_LIMIT // 2
             rows = [*rows[:half], *rows[-half:]]
-        samples = _samples([row for row in rows if not isinstance(row, ast.Starred)], argnames, len(names), pytest_names)
-        cases = [_source_case(row, lines) for row in samples]
+        rows = [row for row in rows if not isinstance(row, ast.Starred)]
+        if len(rows) > _SAMPLE_LIMIT and not _short_table(block, lines):
+            rows = _samples(rows, argnames, len(names), pytest_names)
+        cases = [_source_case(row, lines) for row in rows]
         parameters_truncated = len(names) > _PARAMETER_LIMIT
         block.update(parameters=names[:_PARAMETER_LIMIT], cases=cases,
                      truncated=(parameters_truncated or block["case_count"] != len(cases)

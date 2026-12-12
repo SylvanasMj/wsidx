@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
+from wsidx_core.check_views import check_pair
 from wsidx_core.content_profile import node_type_of
 from wsidx_core.contracts import ARTIFACT_VERSION
 from wsidx_core.filesystem_paths import display_path, long_path, workspace_path
@@ -21,9 +22,12 @@ from wsidx_core.store import incoming_edge_reader
 from wsidx_core.workspace_scan import SKIP_DIRS, ignored, is_directory_link, load_ignore
 
 
+_SKIPPED_NAMES = frozenset(map(os.path.normcase, SKIP_DIRS))
+
+
 def _visible(path, patterns):
     parts = path.split("/")
-    return (not any(part in SKIP_DIRS for part in parts[:-1])
+    return (not any(os.path.normcase(part) in _SKIPPED_NAMES for part in parts[:-1])
             and not any(ignored("/".join(parts[:index]) + "/", patterns) for index in range(1, len(parts)))
             and not ignored(path, patterns))
 
@@ -120,22 +124,89 @@ def _raise_error(error):
     raise error
 
 
-def locate(root, query, limit, run_panel):
+def source_location(root, query):
+    """Resolve an explicit live path under the owning panel, never search by basename."""
     tree = PanelTree(root)
     panel_id, separator, selected = query.partition(":")
     if separator:
-        hit = _location(tree, tree.resolve(panel_id), query_path(selected))
-    else:
+        return _location(tree, tree.resolve(panel_id), query_path(selected))
+    panel, relative = tree.owner(query_path(query))
+    return _location(tree, panel, relative)
+
+
+def locate(root, query, limit, run_panel):
+    if is_basename_query(query):
+        tree = PanelTree(root)
         name = query_path(query)
-        if is_basename_query(query):
-            indexed = _indexed_name(tree, name, limit, run_panel)
-            return indexed if indexed is not None else _page("filesystem", _live_names(tree, name), limit)
-        panel, relative = tree.owner(name)
-        hit = _location(tree, panel, relative)
+        indexed = _indexed_name(tree, name, limit, run_panel)
+        return indexed if indexed is not None else _page("filesystem", _live_names(tree, name), limit)
+    hit = source_location(root, query)
     return _page("filesystem", [hit] if hit else [], limit)
 
 
-def literal_locations(root, query, limit):
+_LITERAL_LOOKAHEAD_RECORDS = 128
+_LITERAL_LOOKAHEAD_BYTES = 256 * 1024
+_LITERAL_LOOKAHEAD_FILES = 32
+
+
+def _literal_match(line):
+    item = json.loads(line)
+    if item["type"] == "match":
+        data = item["data"]
+        return data["path"].get("text"), data["line_number"]
+    return None, None
+
+
+def _literal_location(tree, search_root, filename, locations):
+    path = Path(filename).relative_to(search_root).as_posix()
+    if path not in locations:
+        panel, relative = tree.owner(relative_path(path))
+        locations[path] = _location(tree, panel, relative)
+    return locations[path]
+
+
+def _literal_lookahead(output, tree, search_root, locations, matches):
+    """Sample further Python paths from the same output after proving truncation."""
+    remaining = _LITERAL_LOOKAHEAD_BYTES
+    checked = set()
+    limited = False
+    for _ in range(_LITERAL_LOOKAHEAD_RECORDS):
+        line = output.readline(remaining + 1)
+        if not line:
+            return limited
+        remaining -= len(line)
+        if remaining < 0:
+            break
+        filename, _ = _literal_match(line)
+        if not filename or not filename.endswith(".py") or filename in checked:
+            continue
+        if len(checked) == _LITERAL_LOOKAHEAD_FILES:
+            break
+        checked.add(filename)
+        try:
+            location = _literal_location(tree, search_root, filename, locations)
+        except (OSError, ValueError, RuntimeError):
+            # An uninspected lead cannot invalidate an already returned page.
+            limited = True
+            continue
+        if location is not None:
+            matches.add(location["target"])
+    return True
+
+
+def _literal_check_hint(matches, shown, limited):
+    pair = check_pair(tuple(target.split(":", 1)) for target in sorted(matches))
+    if not pair:
+        return None
+    source, test = (":".join(path) if path else None for path in pair)
+    hint = {"verification_state": "candidate", "test": {"target": test, "shown": test in shown},
+            "method": "filename-pair" if source else "matched-test-file", "sample_limited": limited}
+    if source:
+        hint["source"] = {"target": source, "shown": source in shown}
+    return hint
+
+
+def literal_locations(root, query, limit, *, check_hint=False):
     if not query or any(character in query for character in "\x00\r\n"):
         raise ValueError("字面查询需要一个非空单行文本")
     rg = shutil.which("rg")
@@ -160,25 +231,24 @@ def literal_locations(root, query, limit):
             raise OSError(process.stderr.decode("utf-8", "replace")[:240])
         output.seek(0)
         for line in output:
-            item = json.loads(line)
-            if item["type"] != "match":
-                continue
-            data = item["data"]
-            filename = data["path"].get("text")
+            filename, line_number = _literal_match(line)
             if not filename:
                 continue
-            path = Path(filename).relative_to(search_root).as_posix()
-            if path not in locations:
-                panel, relative = tree.owner(relative_path(path))
-                locations[path] = _location(tree, panel, relative)
-            location = locations[path]
+            location = _literal_location(tree, search_root, filename, locations)
             if location is not None:
-                rows.append({**location, "line": data["line_number"]})
+                rows.append({**location, "line": line_number})
                 if len(rows) > limit:
                     break
-    result = _page("rg", rows, limit, basis="rg-ignore-rules-and-workspace-exclusions")
-    if result["truncated"]:
-        del result["total"]  # One extra match proves truncation without an exact count.
+        result = _page("rg", rows, limit, basis="rg-ignore-rules-and-workspace-exclusions")
+        if result["truncated"]:
+            del result["total"]  # One extra match proves truncation without an exact count.
+        if check_hint and query.strip():
+            shown = {row["target"] for row in result["locations"]}
+            matches = shown | {row["target"] for row in rows[limit:]}
+            limited = result["truncated"] and _literal_lookahead(output, tree, search_root, locations, matches)
+            hint = _literal_check_hint(matches, shown, limited)
+            if hint is not None:
+                result["check_hint"] = hint
     return result
 
 

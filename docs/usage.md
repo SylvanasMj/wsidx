@@ -154,11 +154,15 @@ CLI 的 `impact 文件路径 --brief` 返回同一批影响证据，以及各层
 
 已知路径时，优先用 `panel ask check src/dotenv/main.py --task set_key --brief`。独立 `check` 或 `refs` 的目标不在当前面板索引、但路径落在已登记的子目录时，查看 `panel_hint.command`。该建议按目录推断归属，不证明子面板已收录目标，不执行验证命令，也不会自动重放 `--run`。引用建议给出未筛选的简报。
 
-选测结果中的 `parameterization` 给出函数上 pytest 参数表的源码范围和可静态识别的条目数。保留原查询，加 `--cases` 从本次读取的测试源码中抽取示例。每个候选最多四个参数块，每块展示最多四个片段，每个片段最多六行、240 字符。优先选取只在一个字段的首尾空白上有差异的样例。大表从首尾各 64 项中选取；查看 `truncated` 和 `more_blocks` 了解省略。示例不代表完整覆盖。动态生成、星号展开等情况可见 `unresolved` 或 `partial`。静态表项数不等于 pytest 实际收集数。该查询不导入业务模块，也不运行被测代码。重新查询仍读当前文件。
+选测结果中的 `parameterization` 给出 pytest 参数表的源码范围和可静态识别的条目数。保留原查询，加 `--cases` 展开。每个候选最多四个参数块。最多 12 项、12 行且不超过 640 个 UTF-8 字节的静态短表逐项列出，其余每块抽样最多四项，优先保留首尾空白差异。长表从首尾各 64 项中选取。每项最多六行、240 字符。检查 `truncated` 和 `more_blocks` 了解省略。动态生成、星号展开等情况可见 `unresolved` 或 `partial`。静态条目数不代表 pytest 实际收集数。
+
+已有断言行号时，可用 `line tests/test_utils.py 132` 或已登记的面板路径，例如 `line qa:test_utils.py 132`。MCP 对应 `workspace_workflow(search="line", path="tests/test_utils.py", line=132)`。只读当前工作区内可见、直接指定的 Python 文件（最多 1 MiB），不需要索引。需要一段原文时加 `--end-line` 或 `end_line`，每页最多 24 行、4096 字符，按 `next_line` 继续。超长单行另有截断标记。文件变化后，当前行可能已经偏离旧简报。核对旧代保存的片段请用证据展开。
+
+`owner` 给出类和函数的位置，`bindings` 给出可静态追溯的局部定义、赋值或导入。分支、动态替换和复杂赋值仍需核对。测试节点仅供选择，查询不会导入业务模块或启动 pytest。需要确认能否执行时，在项目环境另行收集和运行。
 
 ### 可选的只读 MCP 插件
 
-已知源码时可直接调用 `workspace_workflow(search="tests", query="src/dotenv/main.py", task="set_key")`。字面检索的可见命中里有 Python 测试路径时，`next_check` 提供下一次 `workspace_workflow` 的参数。尚未看到测试且列表截断时，可按 `next_search` 增加显示上限。选测返回的 `next_cases` 可继续展开参数化样例，也可显式传 `cases=true`。这些入口不运行测试。使用[按客户端调整提示](presentation.md)可以改变建议，不改变当前查询的证据。
+已知源码时可直接调用 `workspace_workflow(search="tests", query="src/dotenv/main.py", task="set_key")`。字面检索可以同时返回 `next_search`（扩查位置）和 `next_check`（查看候选测试）。自动扩查建议最多到 100 条，之后建议缩小关键词。为给出选测线索，首屏截断后从同一次 rg 输出额外查看最多 128 条记录、256 KiB、32 个 Python 路径。这些限制只约束额外解析，rg 本身仍会搜完整个指定范围。`next_check_basis` 标明选取依据、是否在首屏和抽样限制。文件同名不证明测试覆盖实现。选测返回的 `next_cases` 可继续展开参数化样例，也可显式传 `cases=true`。这些入口不运行测试。使用[按客户端调整提示](presentation.md)可以改变建议，不改变当前查询的证据。
 
 `addons/mcp/` 通过本地标准输入输出接入支持 MCP 的 AI 客户端。安装到独立的 Python 环境，启动时用 `--root` 指向已建索引的工作区或总面板。子面板按各自的 JSONL 或 SQLite 索引应答。
 

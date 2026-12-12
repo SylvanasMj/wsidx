@@ -6,24 +6,29 @@ from wsidx_core.content_profile import node_type_of
 from wsidx_core.freshness import brief_status
 
 
-def suggest_check(query, matches):
-    """Use only visible paths, preferring an implementation paired by filename with a test."""
-    if not query or not query.strip():
-        return {}
-    tests, sources = {}, []
-    for panel, path in matches:
+def check_pair(matches):
+    """Pair distinct paths in caller order. A shared basename alone is only a lead."""
+    tests, sources = defaultdict(list), defaultdict(list)
+    for panel, path in dict.fromkeys(matches):
         if not path.endswith(".py"):
             continue
         stem = path.rsplit("/", 1)[-1][:-3]
         if node_type_of(path)[0] == "test":
-            tests.setdefault(stem.removeprefix("test_").removesuffix("_test"), (panel, path))
+            tests[stem.removeprefix("test_").removesuffix("_test")].append((panel, path))
         elif stem not in ("__init__", "conftest", "setup"):
-            sources.append((stem, panel, path))
-    if not tests:
+            sources[stem].append((panel, path))
+    for stem, paths in sources.items():
+        if len(paths) == 1 and len(tests.get(stem, ())) == 1:
+            return paths[0], tests[stem][0]
+    if tests:
+        return None, next(iter(tests.values()))[0]
+
+
+def suggest_check(query, matches):
+    """Only use visible paths in a CLI suggestion."""
+    if not query or not query.strip() or not (pair := check_pair(matches)):
         return {}
-    # A version number may only occur in tests. Never invent an implementation path.
-    panel, path = next(((panel, path) for stem, panel, path in sources if stem in tests),
-                       next(iter(tests.values())))
+    panel, path = pair[0] or pair[1]
     argv = (["panel", "ask", "--brief", f"--task={query}", "--", "check", f"{panel}:{path}"]
             if panel is not None else ["check", "--brief", f"--task={query}", "--", path])
     return {"next_check": argv}
@@ -55,10 +60,15 @@ def check_summary(header, rows, *, task_found=False):
                                            "panel_hint"))
         elif section in ("behavior-task", "behavior-task-name"):
             test = _pick(row, "path", "function", "function_line", "line", "snippet", "context", "verification_state",
-                         "parameterization")
+                         "parameterization", "bindings")
+            # function and function_line already identify the enclosing method.
+            if owner := row.get("owner", {}).get("class"):
+                test["class_line"] = owner["line"]
             if any(block.get("state") == "static" and "cases" not in block
                    for block in test.get("parameterization", ())):
-                result["case_hint"] = "在原 check 的 --task 旁加 --cases，查看代表性输入与期望原文。"
+                result["case_hint"] = "在原 check 的 --task 旁加 --cases，查看输入与期望原文。"
+            if any(b.get("truncated") for b in test.get("parameterization", ())):
+                result["range_hint"] = "样例有省略。用 line <工作区路径> <start_line> --end-line <end_line> 查看原文。"
             test["match"] = "name-only" if section == "behavior-task-name" else "call-or-string"
             if pytest := row.get("pytest"):
                 test["pytest"] = {"verification_state": pytest["verification_state"],

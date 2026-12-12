@@ -101,6 +101,8 @@ def brief_reply(command, routes, replies, cross_state, *, content=False):
         result = brief_route(route)
         rows = by_panel[panel]
         if content:
+            if rows and panel != "." and route.get("path"):
+                result["path"] = route["path"]
             result["matches"] = [content_location(row) for row in rows]
             result.update((k, route[k]) for k in ("content_scanned", "content_unavailable", "content_prefix_only")
                           if k in route)

@@ -1,5 +1,6 @@
 """Route reads through a panel tree and maintain one owner's index."""
 
+import argparse
 import math
 import json
 import re
@@ -66,9 +67,20 @@ WORKFLOW = {
 }
 
 
+class _PanelActionParser(argparse.ArgumentParser):
+    def parse_known_args(self, args=None, namespace=None):
+        parsed, rest = super().parse_known_args(args, namespace)
+        # Older argparse leaves the optional positional after an interleaved
+        # flag in "ask search --literal word". Keep unknown flags as errors.
+        if (getattr(parsed, "command", None) in READ_COMMANDS and parsed.query is None
+                and len(rest) == 1 and not rest[0].startswith("-")):
+            parsed.query = rest.pop()
+        return parsed, rest
+
+
 def add_panel_parser(sub):
     panel = sub.add_parser("panel", help="定位用 panel ask search <词> --content --brief，选测用 panel ask check <路径> --task <词> --brief")
-    actions = panel.add_subparsers(dest="panel_action", required=True)
+    actions = panel.add_subparsers(dest="panel_action", required=True, parser_class=_PanelActionParser)
     register = actions.add_parser("register", help="登记或更新子面板")
     register.add_argument("id", help="面板 ID，例如 后端/登录")
     register.add_argument("directory", help="相对直属父面板的目录")

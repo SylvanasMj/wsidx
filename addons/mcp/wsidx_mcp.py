@@ -93,9 +93,12 @@ def build_server(root: Path, query_cache=None):
             "When you need one indexed snippet, call expand_evidence with target=route.target, "
             "generation=route.generation_id, item=reference.item from the same brief, and occurrence=1 "
             "for the first occurrence. Check partial, truncated, freshness and cross_panel before "
-            "interpreting empty results. workspace_workflow can search literal text or trace impact; "
-            "follow its supplied arguments for a selected branch. For tests use search='tests', "
+            "interpreting empty results. workspace_workflow can search literal text or trace impact. "
+            "For literal results, follow next_search to expand the page when offered. "
+            "next_check follows a test candidate, and next_check_basis shows which files were on the page. "
+            "Follow supplied arguments for an impact branch. For tests use search='tests', "
             "query=source path, task=symbol. Set cases=true for inline parameter examples. "
+            "Use search='line', query=Python file path and line=number for current source ownership. "
             "Cross-panel matches are candidates."
         ),
     )
@@ -178,11 +181,12 @@ def build_server(root: Path, query_cache=None):
 
     @server.tool(annotations=read_only)
     async def workspace_workflow(
-        ctx: Context, query: text | None = None, search: Literal["path", "literal", "tests"] = "path",
+        ctx: Context, query: text | None = None, search: Literal["path", "literal", "tests", "line"] = "path",
         include: Literal["none", "references", "impact"] = "none", limit: PositiveInt = 10,
         path: text | None = None, via: text | None = None, task: text | None = None, cases: bool = False,
+        line: PositiveInt | None = None, end_line: PositiveInt | None = None,
     ) -> types.CallToolResult:
-        """Locate a file or literal, or select tests (query=source path, task=symbol, cases=true for examples). For impact, via selects a panel-relative first hop. Follow first_hop.follow_up or cross_from_first_hops. Use import_hint with the same generation."""
+        """Locate files or literals. For tests use search='tests', query=source path, task=symbol, cases=true for examples. For a current Python line use search='line', path, line and optional end_line. For impact, via selects a panel-relative first hop. Follow first_hop.follow_up or cross_from_first_hops. Use import_hint with the same generation."""
         errors = (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)
         try:
             if path is not None and (search == "literal" or (query is not None and query != path)):
@@ -192,6 +196,15 @@ def build_server(root: Path, query_cache=None):
                 raise ValueError("请传入 query 或 path")
             if via is not None and include != "impact":
                 raise ValueError("via 适用于两层影响查询")
+            if search == "line":
+                if line is None or include != "none" or task is not None or cases:
+                    raise ValueError("行查询需要文件路径和 line，可选 end_line，不可同时请求选测、引用或影响")
+                from wsidx_core.commands.source import inspect_line
+
+                code, info = await asyncio.to_thread(inspect_line, root, query, line, end_line)
+                return respond({"exit_code": code, **info})
+            if line is not None or end_line is not None:
+                raise ValueError("line 和 end_line 仅适用于 search='line'")
             if search == "tests":
                 if include != "none" or not task or not task.strip():
                     raise ValueError("选测需要 task 关键词，不能同时请求引用或影响")
@@ -199,9 +212,12 @@ def build_server(root: Path, query_cache=None):
                 code, records = await asyncio.to_thread(
                     run_panel, "ask", "--brief", f"--task={task}", f"--limit={limit}", *flags, "--", "check", query)
                 result = {"exit_code": code, "records": records}
-                if code == 0 and records and not cases:
+                if code == 0 and records:
                     panels = records[0].get("routes", []) + records[0].get("related_panels", [])
                     hints = [p.pop("case_hint", None) for p in panels]
+                    for p in panels:
+                        if "range_hint" in p:
+                            p["range_hint"] = "样例有省略。用 search='line', query=工作区路径, line=start_line, end_line=end_line 分页查看原文。"
                     if any(hints):
                         result["next_cases"] = {"search": "tests", "query": query, "task": task,
                                                 "cases": True, "limit": limit}
@@ -211,27 +227,31 @@ def build_server(root: Path, query_cache=None):
             if search == "literal":
                 if include != "none":
                     raise ValueError("引用或影响查询需要先选定文件")
-                first = await asyncio.to_thread(literal_locations, root, query, limit)
+                first = await asyncio.to_thread(literal_locations, root, query, limit, check_hint=True)
             else:
                 first = await asyncio.to_thread(locate, root, query, limit, run_panel)
         except errors as exc:
             return respond({"exit_code": 2, "message": str(exc)[:300]})
 
         payload = {"exit_code": 0, "primary": first}
-        if search == "literal" and query.strip():
-            from wsidx_core.check_views import suggest_check
-
-            suggestion = suggest_check(query, (loc["target"].split(":", 1) for loc in first["locations"]))
-            if suggestion:
+        if search == "literal":
+            first["search_scope"] = {"mode": "workspace-tree", "root": ".", "basis": first["basis"]}
+            hint = first.pop("check_hint", None)
+            if hint:
                 style = _request_style(ctx)
-                next_test = {"search": "tests", "query": suggestion["next_check"][-1], "task": query, "limit": limit}
+                target = hint.get("source", hint["test"])["target"]
+                next_test = {"search": "tests", "query": target, "task": query, "limit": limit}
                 if style == "evidence":
                     next_test["cases"] = True
                 elif style == "guided":
                     payload["next_step"] = "按 next_check 查候选测试。核对具体输入时可再按 next_cases 展开。"
                 payload["next_check"] = next_test
-            elif first.get("truncated") and limit < 100:
-                payload["next_search"] = {"search": "literal", "query": query, "limit": min(100, limit * 3)}
+                payload["next_check_basis"] = hint
+            if first["truncated"]:
+                if limit < 100:
+                    payload["next_search"] = {"search": "literal", "query": query, "limit": min(100, limit * 3)}
+                else:
+                    payload["next_search_hint"] = "自动扩查已到上限。请用更具体的字面查询缩小范围。"
         if include == "none":
             return respond(payload)
         if first["total"] != 1:

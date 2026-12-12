@@ -12,6 +12,7 @@ Local workspace indexing for AI coding assistants. Find entry points, trace refe
 | 这句业务用语写在哪？ | `panel ask search "业务用语" --content --brief` | 默认查根面板。加 `--all` 查所有面板。命中 Python 测试时，可照 `next_check` 给的参数继续选测。 |
 | 手里有一整段原文？ | `panel ask search "def calculate_total" --literal --brief` | 区分大小写。只记得几个词时用 `--content --all-terms`，要求同一文件命中所有词。 |
 | 改这段行为先看哪些测试？ | `panel ask check ".:filters.py" --task "groupby case_sensitive" --brief` | 看 `task_tests` 的命中行和相邻断言。`name-only` 仅命中函数名。有 `parameterization` 时加 `--cases` 看参数样例，运行前仍需确认 pytest 能收集该入口。 |
+| 只拿到文件和行号？ | `line tests/test_utils.py 132` | 读当前 Python 文件，查看所属类、函数、静态导入线索和候选测试节点。加 `--end-line 140` 看一段原文。 |
 | 谁引用这个文件？ | `panel ask refs "面板ID:相对路径" --brief` | 选中一项，把原简报通过管道传给同一工作区的 `panel expand refs - --item 1`，读取该代保存的证据。 |
 
 通过 MCP 接手时，用 `workspace_overview(panel=".")` 看根面板入口。已知目标可直接用 `find_references(target=".:src/module.py", format="brief")`。需要原文时，将同条路由的 `target`、`generation_id` 和所选 `item` 传给 `expand_evidence`，其中 `generation_id` 对应参数 `generation`。下面的示例演示首次建库到更新后复查。

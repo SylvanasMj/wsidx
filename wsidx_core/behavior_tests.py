@@ -439,7 +439,7 @@ def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_lim
     window_lines = sorted(windows)
     name_terms = [(re.compile(rf"(?:^|_){re.escape(term)}(?:_|$)"), term.startswith("test_")) for term in terms]
     matches, name_matches = [], []
-    pytest = None
+    pytest = source_context = None
     for owner, function in _task_functions(tree):
         if match := _task_match(function, lines, windows, window_lines):
             candidates, cap = matches, detail_limit
@@ -461,8 +461,11 @@ def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_lim
             if path is not None:
                 if pytest is None:
                     from wsidx_core.pytest_nodes import PytestCandidates
+                    from wsidx_core.source_context import SourceContext
 
                     pytest = PytestCandidates(tree, path)
+                    source_context = SourceContext(tree, lines)
+                row.update(source_context.task_clues(owner, function, row["line"], terms))
                 row["pytest"] = pytest.for_definition(owner, function)
                 parameterization = pytest.parameterization(owner, function, lines if case_details else None)
                 if parameterization:

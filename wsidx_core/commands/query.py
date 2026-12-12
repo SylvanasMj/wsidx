@@ -59,6 +59,7 @@ def _local_content_scope(args, meta, command):
         flags = ["--literal"] if getattr(args, "literal", False) else ["--content"]
         if args.all_terms:
             flags.append("--all-terms")
+            scope["message"] += "此处 --all 表示同时匹配所有词，不会进入子面板。"
         if not (args.scope or args.field or args.no_fuzzy or kind or disabled) and args.limit > 0:
             scope["message"] += "用 panel ask --all 可继续搜索登记的子面板。"
             scope["hint"] = ["--root", display_path(meta.root), "panel", "ask", "--all", "--brief",
@@ -72,7 +73,10 @@ def _local_content_scope(args, meta, command):
             options.append("--brief")
         query = ["search", *flags, *options, *kind, *limit, "--", args.query]
     else:
-        query = ["find", "--content", *kind, *limit, "--", args.word]
+        flags = ["--content"] if args.content else []
+        if getattr(args, "brief", False):
+            flags.append("--brief")
+        query = ["find", *flags, *kind, *limit, "--", args.word]
     scope["message"] += "可在指定子面板重跑此查询。"
     scope["child_queries"] = {
         mount.name: ["--root", display_path(os.path.join(meta.root, mount.directory)), *disabled, *query]
@@ -114,11 +118,20 @@ def cmd_find(args):
     rows.sort(key=lambda x: (order.get(x[0], len(order)), -x[1]["size"]))
     total = len(rows)
     rows = rows[:args.limit]
-    if args.content:
+    brief = getattr(args, "brief", False)
+    if args.content or brief:
         content_diag.update(_local_content_scope(args, meta, "find"))
+    if args.content:
         content_diag.update(_next_check(args, args.word, (r["path"] for _, r in rows)))
-    emit(cover(meta, "find", forms, len(rows),
-               {"query": args.word, "kind_filter": args.kind, **content_diag}, total=total, man=man))
+    header = cover(meta, "find", forms, len(rows),
+                   {"query": args.word, "kind_filter": args.kind, **content_diag}, total=total, man=man)
+    if brief:
+        emit({"rec": "meta", "cmd": "find", "format": "brief", "query": args.word,
+              "fields": forms, "kind_filter": args.kind, "hits": len(rows), "total_before_limit": total,
+              "truncated": total > len(rows), **brief_status(header), **content_diag,
+              "matches": [{"path": r["path"], "matched_in": why} for why, r in rows]})
+        return 0
+    emit(header)
     if total > len(rows):
         note("★ 结果【不完整】：共命中 %d 条，只显示 %d 条 ⇒ 加 --limit %d，或缩小查询"
              % (total, len(rows), total))
