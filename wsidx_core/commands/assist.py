@@ -205,6 +205,12 @@ def cmd_check(args):
         elif path not in seeds:
             outcome = live_check(root, path, records.get(path),
                                  collect_contract=None if args.graph_only else collect_contract)
+            if (outcome.get("index_state") == "unindexed" and "/" in path
+                    and getattr(args, "_pinned_index", None) is None):
+                from wsidx_core.panel_access import owner_hint
+
+                outcome.update(owner_hint(root, path, command="check", task=args.task, cases=args.cases,
+                                          graph_only=args.graph_only, limit=args.limit, depth=args.depth))
             seeds[path] = outcome
             inputs.append({"rec": "row", "section": "target", "path": path, **outcome})
 
@@ -235,7 +241,7 @@ def cmd_check(args):
         behavior, selection = find_behavior_tests(
             root, records, contracts, args.limit, entries=entries,
             named_entry=not contracts and any(_entry_name(p, records) for p in entries),
-            task=getattr(args, "task", None),
+            task=getattr(args, "task", None), case_details=getattr(args, "cases", False),
         )
     rows.extend(behavior)
     validation = None
@@ -250,6 +256,8 @@ def cmd_check(args):
         rows.append(validation)
     forms = ["indexed-incoming-edges", "live-python-syntax", "live-json-syntax"]
     task_search = selection.get("task", {})
+    if any("panel_hint" in row for row in inputs) and task_search and not task_search.get("returned"):
+        task_search["hint"] = "请先按目标的 panel_hint 查询所属面板，当前结果不含其测试。"
     if task_search.get("terms"):
         forms.append("live-python-test-task-terms")
     total = (len(inputs) + len(related) + selection.get("known", 0)

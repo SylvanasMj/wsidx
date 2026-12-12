@@ -146,7 +146,19 @@ CLI 的 `impact 文件路径 --brief` 返回同一批影响证据，以及各层
 看到 `relation_rules.state=rebuild-for-current-rules` 时，此次证据来自旧解析规则。更新当前项目基线后再做迁移决策。在 Windows PowerShell 5.1 中传递含中文路径的简报时，可先设置 `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`，让管道两端都使用 UTF-8。
 
 
+### 从关键词查到测试输入
+
+用 `panel ask check … --task … --brief` 选测时，子面板的 `workspace_paths` 把面板内文件名对应到从总面板目录出发的实际路径。比如 `lib:main.py` 是 wsidx 的查询目标，打开源码用 `src/dotenv/main.py`。面板名可以与目录不同。
+
+知道关键词但不清楚所属面板时，用 `panel ask search set_key --content --brief` 查根面板。先看 `search_scope`，它列出已查询的面板以及尚未查的直接子面板。即使 `partial=false`，范围也可能仅为根面板。按 `hint` 加 `--all` 才会搜索整个登记树。独立的 `search set_key --content --brief` 也能返回行号。`search --all` 仅要求所有关键词同时命中，跨面板要用 `panel ask --all`。
+
+已知路径时，优先用 `panel ask check src/dotenv/main.py --task set_key --brief`。独立 `check` 或 `refs` 的目标不在当前面板索引、但路径落在已登记的子目录时，查看 `panel_hint.command`。该建议按目录推断归属，不证明子面板已收录目标，不执行验证命令，也不会自动重放 `--run`。引用建议给出未筛选的简报。
+
+选测结果中的 `parameterization` 给出函数上 pytest 参数表的源码范围和可静态识别的条目数。保留原查询，加 `--cases` 从本次读取的测试源码中抽取示例。每个候选最多四个参数块，每块展示最多四个片段，每个片段最多六行、240 字符。优先选取只在一个字段的首尾空白上有差异的样例。大表从首尾各 64 项中选取；查看 `truncated` 和 `more_blocks` 了解省略。示例不代表完整覆盖。动态生成、星号展开等情况可见 `unresolved` 或 `partial`。静态表项数不等于 pytest 实际收集数。该查询不导入业务模块，也不运行被测代码。重新查询仍读当前文件。
+
 ### 可选的只读 MCP 插件
+
+已知源码时可直接调用 `workspace_workflow(search="tests", query="src/dotenv/main.py", task="set_key")`。字面检索的可见命中里有 Python 测试路径时，`next_check` 提供下一次 `workspace_workflow` 的参数。尚未看到测试且列表截断时，可按 `next_search` 增加显示上限。选测返回的 `next_cases` 可继续展开参数化样例，也可显式传 `cases=true`。这些入口不运行测试。使用[按客户端调整提示](presentation.md)可以改变建议，不改变当前查询的证据。
 
 `addons/mcp/` 通过本地标准输入输出接入支持 MCP 的 AI 客户端。安装到独立的 Python 环境，启动时用 `--root` 指向已建索引的工作区或总面板。子面板按各自的 JSONL 或 SQLite 索引应答。
 

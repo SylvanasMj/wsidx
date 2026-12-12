@@ -149,6 +149,10 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
                 inb = inb[offset:offset + limit]
         _extra = {"query": q, "resolved": p, "edge_load_mode": edge_mode,
                   "edges_dropped_by_max_ambig": dropped}
+        if not p and "/" in norm(q) and getattr(args, "_pinned_index", None) is None:
+            from wsidx_core.panel_access import owner_hint
+
+            _extra.update(owner_hint(meta.root, q, command="refs", limit=limit))
         if getattr(args, "with_candidates", False):
             # ★★ 判据 D-1：候选文件**读入统计**必须随 meta 给出（畸形行**不再静默**）✗
             _extra["candidates_file_diag"] = {

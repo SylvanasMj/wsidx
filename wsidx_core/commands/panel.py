@@ -95,6 +95,7 @@ def add_panel_parser(sub):
     selection = ask.add_mutually_exclusive_group()
     selection.add_argument("--graph-only", action="store_true", help="check 仅按索引关系选测")
     selection.add_argument("--task", help="check 选测，优先查调用或字符串的同一行，再查测试函数名")
+    ask.add_argument("--cases", action="store_true", help="配合 check --task 展开参数化测试的代表性原文")
     ask.add_argument("--content", action="store_true", help="search 时读取选中面板的正文，默认仅当前根面板")
     mode = ask.add_mutually_exclusive_group()
     mode.add_argument("--exact", action="store_true", help="search 时只匹配完整文件名或相对路径")
@@ -184,7 +185,7 @@ def _routes(tree, args):
 
 def _read(parser, dispatch, root, index, command, queries, limit, content=False, *,
           exact_field=None, exact_path=False, reference_offset=None, selected_item=False, overview_brief=False,
-          graph_only=False, task=None, literal=False, all_terms=False):
+          graph_only=False, task=None, cases=False, literal=False, all_terms=False):
     argv = ["--root", str(root), command, "--limit", str(limit)]
     if command == "context":
         if overview_brief:
@@ -196,6 +197,8 @@ def _read(parser, dispatch, root, index, command, queries, limit, content=False,
             argv.append("--graph-only")
         if task is not None:
             argv.append(f"--task={task}")
+        if cases:
+            argv.append("--cases")
         if literal:
             argv.append("--literal")
         if all_terms:
@@ -236,7 +239,7 @@ def _ancestor_targets(targets):
 
 
 def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles, include_generation=False,
-                   graph_only=False, task=None):
+                   graph_only=False, task=None, cases=False):
     replies, snapshots = [], []
     checked_owners, blocked_owners = defaultdict(list), set()
     ancestors = _ancestor_targets(targets)
@@ -300,7 +303,7 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles,
                 for path in paths:
                     assert_owned(root, path, status["panel_boundaries"])
                 code, records = _read(parser, dispatch, root, index, "check", paths, limit,
-                                      exact_path=True, graph_only=graph_only, task=task)
+                                      exact_path=True, graph_only=graph_only, task=task, cases=cases)
                 status["check_exit_code"] = code
                 if code not in (0, 5):
                     status["state"] = "query-error"
@@ -313,7 +316,7 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles,
                                 if owner not in blocked_owners}
 
 
-def _check_followup(panel, generation, records, panels, *, task=None, limit=None, graph_only=False):
+def _check_followup(panel, generation, records, panels, *, task=None, limit=None, graph_only=False, cases=False):
     header = records[0]
     if (not generation or header.get("relation_rules") or header.get("artifact_version_ok") is False
             or header.get("stale") or (header.get("stale_probe") or {}).get("state") != "not-detected"):
@@ -338,6 +341,8 @@ def _check_followup(panel, generation, records, panels, *, task=None, limit=None
         message += f"本次未扫描 {'、'.join(unscanned)} 的测试正文。"
     if task is not None:
         flags = ["--brief", f"--task={task}"]
+        if cases:
+            flags.append("--cases")
         if limit is not None:
             flags.append(f"--limit={limit}")
         plan["check_commands"] = [["panel", "ask", *flags, "--", "check", target] for target in targets[:3]]
@@ -346,6 +351,8 @@ def _check_followup(panel, generation, records, panels, *, task=None, limit=None
 
 
 def _ask(tree, args, parser, dispatch):
+    if args.cases and not args.task:
+        raise PanelRequestError("--cases 需要配合 check --task")
     if args.task is not None and (args.command != "check" or not args.task.strip()):
         raise PanelRequestError("--task 仅适用于 check，需要测试关键词")
     if args.all_terms and args.command != "search":
@@ -397,7 +404,7 @@ def _ask(tree, args, parser, dispatch):
             code, records = _read(parser, dispatch, root, index, args.command, [query], limit, args.content,
                                   exact_field=exact_field, exact_path=exact_path,
                                   overview_brief=overview_brief, graph_only=args.graph_only, task=args.task,
-                                  literal=args.literal, all_terms=args.all_terms)
+                                  cases=args.cases, literal=args.literal, all_terms=args.all_terms)
             status["exit_code"] = code
             if args.content and not compact and code == 0:
                 status["content_scanned"] = records[0]["content_scanned"]
@@ -426,7 +433,7 @@ def _ask(tree, args, parser, dispatch):
             status.update(state="query-error", message=str(exc))
 
     cross, related, empty_owners = (_cross_replies(tree, targets, args.command, limit, parser, dispatch,
-                                                  profiles=profiles, graph_only=args.graph_only, task=args.task)
+                                                  profiles=profiles, graph_only=args.graph_only, task=args.task, cases=args.cases)
                                     if targets and not compact else ([], [], {}))
     failures = {status["state"] for status in snapshots + related if status["state"] != "ready"}
     failures.update(state for state, _ in tree.errors.values())
@@ -436,21 +443,28 @@ def _ask(tree, args, parser, dispatch):
             owner = route["panel"]
             if owner in checks and owner in empty_owners:
                 route.update(_check_followup(owner, *checks[owner], empty_owners[owner], task=args.task,
-                                             limit=args.limit, graph_only=args.graph_only))
+                                             limit=args.limit, graph_only=args.graph_only, cases=args.cases))
     summary = {}
-    if args.content and routes and not any(status.get("exit_code") == 0 for status in snapshots):
+    if args.content:
+        searched = [status["panel"] for status in snapshots if status.get("exit_code") == 0]
+        summary["search_scope"] = {"panels_searched": searched}
+        if route_by == "root":
+            children = [child.id for _, child in tree.children(tree.top)]
+            if children:
+                summary["search_scope"]["unsearched_children"] = children
+    if args.content and routes and not searched:
         if any(status["state"] == "query-error" for status in snapshots):
             summary["message"] = "正文搜索未能完成。请查看 routes 中的错误信息。"
         else:
             summary["message"] = "所选面板不可查询，未执行正文搜索。请查看 routes 中的状态和维护提示。"
-    elif args.content and (not routes or (route_by == "root" and snapshots[0]["panel_boundaries"])):
+    elif args.content and (not routes or summary["search_scope"].get("unsearched_children")):
         selector = "--all" if routes else "--to=."
         limits = [f"--limit={args.limit}"] if args.limit is not None else []
         flags = ["--literal"] if args.literal else ["--content"]
         if args.all_terms:
             flags.append("--all-terms")
         summary["hint"] = ["panel", "ask", *flags, "--brief", selector, *limits, "--", "search", args.query]
-        summary["message"] = ("本次正文搜索仅查根面板，子面板可按需另查。"
+        summary["message"] = ("本次正文搜索仅查根面板。用 --all 可继续搜索登记的子面板。"
                               if routes else "未路由到面板，未执行正文搜索。可指定面板重试。")
     if check_brief:
         from wsidx_core.check_views import brief_panel_checks
@@ -470,6 +484,10 @@ def _ask(tree, args, parser, dispatch):
 
         summary.update(suggest_check(args.query, ((r["panel"], r["record"]["path"]) for r in replies
                                                   if "path" in r["record"])))
+        if getattr(args, "_presentation", None):
+            from wsidx_core.presentation import advise
+
+            advise(args._presentation, summary)
     if overview_brief:
         if not routes and args.query and args.topic is None:
             summary["hint"] = ["panel", "ask", "--brief", "--to=.", f"--limit={limit}", "--", "context", args.query]
@@ -491,7 +509,8 @@ def _ask(tree, args, parser, dispatch):
         if args.brief and not partial and routes:
             brief = brief_reply(args.command, snapshots, replies, cross_state, content=args.content)
             if args.content:
-                brief.update(route_by=route_by, **summary)
+                routes_brief = brief.pop("routes")
+                brief.update(route_by=route_by, **summary, routes=routes_brief)
             if args.command == "refs" and len(brief["routes"]) == 1:
                 route = brief["routes"][0]
                 if route.get("target") and route["references"]:

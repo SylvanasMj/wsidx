@@ -193,9 +193,9 @@ def cmd_schema(args):
               {"name": "find", "args": ["<词>", "--limit N", "--kind doc|code|binary|other", "--content"],
                "does": "默认查文件路径与摘要。--content 扩展至正文，--kind 可限定文件类别。"},
               {"name": "context", "args": ["--limit N"], "does": "列出项目的入口、配置与测试线索。"},
-              {"name": "check", "args": ["<路径>", "--brief", "--limit N", "--task WORDS | --graph-only", "--run PROGRAM ..."],
+              {"name": "check", "args": ["<路径>", "--brief", "--limit N", "--task WORDS [--cases] | --graph-only", "--run PROGRAM ..."],
                "does": "检查目标文件与关联测试，可执行指定的验证命令。"},
-              {"name": "search", "args": ["<query>", "--all-terms", "--scope PATH", "--field F", "--content", "--literal", "--no-fuzzy", "--exact"],
+              {"name": "search", "args": ["<query>", "--all-terms", "--scope PATH", "--field F", "--content", "--literal", "--no-fuzzy", "--exact", "--brief"],
                "does": "★ 只读 manifest 的 path/basename/head（正文需显式开启），返回 lexical candidate。"
                        "支持 exact → normalized → substring → fuzzy 分级，以及 ANY/ALL 联合搜索。"
                        "--exact 按完整文件名或相对路径精确匹配，保留同名候选。"
@@ -367,7 +367,7 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     #   50 这个值本身的依据见 refs 处（实测枢纽文件 160 个引用者 ≈ 14.4k token 会撑上下文）
     f.add_argument("--limit", type=int, default=50)
     f.add_argument("--kind", default=None, choices=["doc", "code", "binary", "other"])
-    f.add_argument("--content", action="store_true")
+    f.add_argument("--content", action="store_true", help="额外读取当前面板的正文")
 
     se = sub.add_parser("search", help="模糊/联合候选搜索（只读 manifest，不产生边）")
     se.add_argument("query", help="一个或多个空格/逗号分隔的词")
@@ -378,9 +378,10 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     se.add_argument("--scope", default=None, help="路径前缀范围，如 forge_weight_module")
     se.add_argument("--field", choices=["path", "basename", "head", "content"],
                     default=None, help="只查指定字段；content 会读正文")
-    se.add_argument("--content", action="store_true", help="额外开启正文读取")
+    se.add_argument("--content", action="store_true", help="额外读取当前面板的正文")
+    se.add_argument("--brief", action="store_true", help="正文搜索只显示范围和命中位置")
     se.add_argument("--kind", default=None, choices=["doc", "code", "binary", "other"], help="文件类别过滤")
-    se.add_argument("--limit", type=int, default=50)
+    se.add_argument("--limit", type=int, help="最多显示几条（默认 50，简报 10）")
     se.add_argument("--no-fuzzy", action="store_true", help="只做 exact/normalized/substring")
     se.add_argument("--exact", action="store_true", help="按完整文件名或相对路径匹配，忽略字母大小写")
 
@@ -542,6 +543,7 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     selection = check.add_mutually_exclusive_group()
     selection.add_argument("--graph-only", action="store_true", help="仅按索引关系选测，省略断言字面量的有界搜索")
     selection.add_argument("--task", help="优先匹配调用或字符串的同一行，再按测试函数名查弱线索")
+    check.add_argument("--cases", action="store_true", help="配合 --task 展开参数化测试的代表性输入和期望原文")
     check.add_argument("--junit-report", help="验证命令本次生成的 JUnit XML 路径，需要有已执行的测试")
     check.add_argument("--run", nargs=argparse.REMAINDER,
                        help="显式传入验证程序和参数；放在其他参数之后")
@@ -650,7 +652,7 @@ def cli_contract():
             "failure_output": "argparse 参数错误写 usage 到 stderr，不产生 JSONL；进程退出码为 2"}
 
 
-def main(argv=None, *, parser=None):
+def main(argv=None, *, parser=None, client=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     # Help and schema expose the full command set. Regular queries can use the
     # original parser without importing or constructing the optional panel.
@@ -659,7 +661,15 @@ def main(argv=None, *, parser=None):
     if ap is None:
         ap = build_parser(include_panel=show_help or "panel" in argv, include_tune=show_help or "tune" in argv,
                           include_project=show_help or "project" in argv)
+    style = None
+    if os.environ.get("WSIDX_ADAPT", "off") != "off":
+        from wsidx_core.presentation import choose, introduction
+
+        style = choose(client)
+        if style and show_help and parser is None:
+            ap.description = introduction(style)
     args = ap.parse_args(argv)
+    args._presentation = style
     if not args.cmd:
         (ap if show_help else build_parser()).print_help()
         return 0
@@ -670,9 +680,15 @@ def main(argv=None, *, parser=None):
             ap.error("--exact 只支持 path 或 basename")
         if args.literal and (args.field not in (None, "content") or not args.query.strip()):
             ap.error("--literal 仅支持非空正文查询")
+        if args.brief and not (args.content or args.literal or args.field == "content"):
+            ap.error("search --brief 需要 --content、--literal 或 --field content")
+        if args.limit is None:
+            args.limit = 10 if args.brief else 50
         if args.limit < 0:
             ap.error("--limit 必须大于或等于 0")
     if args.cmd == "check":
+        if args.cases and not args.task:
+            ap.error("--cases 需要配合 --task")
         if args.task is not None and not args.task.strip():
             ap.error("--task 需要测试关键词")
         if args.depth < 1:

@@ -5,6 +5,7 @@ from collections import defaultdict
 from heapq import nsmallest
 
 from wsidx_core.python_syntax import binding_name
+from wsidx_core.pytest_cases import describe_parameterization
 
 
 _PYTEST_NODE_CAP = 5
@@ -59,6 +60,7 @@ class PytestCandidates:
         self.children = defaultdict(list)
         self.collectible = set()
         self.pytest_names = set()
+        self.pytest_marks = set()
         filename = path.rsplit("/", 1)[-1]
         if "::" in path or not (filename.startswith("test_") or filename.endswith("_test.py")):
             return
@@ -71,6 +73,11 @@ class PytestCandidates:
         self.pytest_names = {
             alias.asname or alias.name for stmt in tree.body if isinstance(stmt, ast.Import) for alias in stmt.names
             if alias.name == "pytest" and self.module.get(alias.asname or alias.name) is alias
+        }
+        self.pytest_marks = {
+            alias.asname or alias.name
+            for stmt in tree.body if isinstance(stmt, ast.ImportFrom) and not stmt.level and stmt.module == "pytest"
+            for alias in stmt.names if alias.name == "mark" and self.module.get(alias.asname or alias.name) is alias
         }
         classes, enabled = {}, {}
         for node in tree.body:
@@ -96,19 +103,40 @@ class PytestCandidates:
             if enabled[node] and node.name.startswith("Test"):
                 self.collectible.add(node)
 
-    def _known_decorators(self, definition):
+    def _mark_binding(self, mark):
+        if isinstance(mark, ast.Attribute):
+            namespace = mark.value
+            if isinstance(namespace, ast.Attribute) and namespace.attr == "mark":
+                if isinstance(namespace.value, ast.Name) and namespace.value.id in self.pytest_names:
+                    return namespace.value.id
+            elif isinstance(namespace, ast.Name) and namespace.id in self.pytest_marks:
+                return namespace.id
+        return None
+
+    def _known_decorators(self, definition, members=()):
         for decorator in definition.decorator_list:
             mark = decorator.func if isinstance(decorator, ast.Call) else decorator
-            if not (isinstance(mark, ast.Attribute) and isinstance(mark.value, ast.Attribute)
-                    and mark.value.attr == "mark" and isinstance(mark.value.value, ast.Name)
-                    and mark.value.value.id in self.pytest_names):
+            binding = self._mark_binding(mark)
+            if binding is None or binding in members:
                 return False
         return True
+
+    def parameterization(self, owner, function, lines=None):
+        if not function.decorator_list or (owner is not None and owner not in self.members):
+            return []
+        members = self.members.get(owner, {})
+        decorators = [
+            decorator for decorator in function.decorator_list
+            if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute)
+            and decorator.func.attr == "parametrize"
+            and (binding := self._mark_binding(decorator.func)) is not None and binding not in members
+        ]
+        return describe_parameterization(decorators, lines, self.pytest_names.difference(members))
 
     def for_definition(self, owner, function):
         nodes = []
         known = 0
-        if self.module is not None and self._known_decorators(function):
+        if self.module is not None and self._known_decorators(function, self.members.get(owner, ())):
             if owner is None and self.module.get(function.name) is function:
                 nodes.append({"nodeid": f"{self.path}::{function.name}", "basis": "direct-definition"})
                 known = 1

@@ -51,9 +51,14 @@ def check_summary(header, rows, *, task_found=False):
     for row in rows:
         section = row["section"]
         if section == "target":
-            result["targets"].append(_pick(row, "path", "state", "index_state", "input", "candidates", "line", "message"))
+            result["targets"].append(_pick(row, "path", "state", "index_state", "input", "candidates", "line", "message",
+                                           "panel_hint"))
         elif section in ("behavior-task", "behavior-task-name"):
-            test = _pick(row, "path", "function", "function_line", "line", "snippet", "context", "verification_state")
+            test = _pick(row, "path", "function", "function_line", "line", "snippet", "context", "verification_state",
+                         "parameterization")
+            if any(block.get("state") == "static" and "cases" not in block
+                   for block in test.get("parameterization", ())):
+                result["case_hint"] = "在原 check 的 --task 旁加 --cases，查看代表性输入与期望原文。"
             test["match"] = "name-only" if section == "behavior-task-name" else "call-or-string"
             if pytest := row.get("pytest"):
                 test["pytest"] = {"verification_state": pytest["verification_state"],
@@ -98,6 +103,13 @@ def brief_panel_checks(statuses, replies, *, task_found):
         group = records[panel]
         if group and "behavior_test_search" in group[0]:
             view.update(check_summary(group[0], group[1:], task_found=task_found))
+            # Panel names are routing aliases, not directory names. Project each file once.
+            if panel != "." and "task_tests" in view:
+                paths = [test["path"] for test in view["task_tests"]]
+                paths.extend(row["path"] for row in view["targets"]
+                             if row.get("path") and row.get("index_state") in ("unchanged", "changed", "unknown"))
+                if paths:
+                    view["workspace_paths"] = {path: f"{status['path']}/{path}" for path in paths}
         elif group:
             view["errors"] = group
         elif "candidates_shown" in status:

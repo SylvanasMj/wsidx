@@ -410,7 +410,7 @@ def _task_name_context(function, lines):
     return [_context_line(lines, first_call)] if first_call is not None else []
 
 
-def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_limit=None):
+def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_limit=None, case_details=False):
     if not terms:
         return []
     try:
@@ -464,11 +464,14 @@ def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_lim
 
                     pytest = PytestCandidates(tree, path)
                 row["pytest"] = pytest.for_definition(owner, function)
+                parameterization = pytest.parameterization(owner, function, lines if case_details else None)
+                if parameterization:
+                    row["parameterization"] = parameterization
         candidates.append(row)
     return matches + name_matches
 
 
-def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry, task=None):
+def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry, task=None, case_details=False):
     scope = {"basis": "python-assertions", "files_read": 0, "bytes_read": 0, "known": 0, "linked": 0, "literal_only": 0,
              "scope": "indexed-python-test-paths", "skipped": 0}
     hits = []
@@ -508,7 +511,7 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
             detail_limit = limit - len(task_hits)
             name_detail_limit = limit - len(task_names)
             candidates = _task_evidence(data, terms, path=path, detail_limit=detail_limit,
-                                        name_detail_limit=name_detail_limit)
+                                        name_detail_limit=name_detail_limit, case_details=case_details)
             if candidates is None:
                 scope["task"]["parse_skipped"] += 1
             else:

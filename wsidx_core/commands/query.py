@@ -8,7 +8,8 @@ from wsidx_core.content_profile import HEAD_CAP_MB
 from wsidx_core.content_readers import AnalysisModules, CONTENT_MODULES, record_content_state
 from wsidx_core.edge_access import scan_edges
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
-from wsidx_core.freshness import workspace_changes
+from wsidx_core.filesystem_paths import display_path
+from wsidx_core.freshness import brief_status, workspace_changes
 from wsidx_core.generation_store import is_sqlite_index
 from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.report import cover, emit, note
@@ -22,7 +23,62 @@ def _next_check(args, text, paths):
         return {}  # The panel router combines visible source and test matches across panels.
     from wsidx_core.check_views import suggest_check
 
-    return suggest_check(text, ((None, path) for path in paths))
+    summary = suggest_check(text, ((None, path) for path in paths))
+    if getattr(args, "_presentation", None):
+        from wsidx_core.presentation import advise
+
+        advise(args._presentation, summary)
+    return summary
+
+
+def _local_content_scope(args, meta, command):
+    if getattr(args, "_pinned_index", None) is not None:
+        return {}  # The panel router reports its own search scope.
+    from wsidx_core.panels import PanelConfigError, indexed_boundaries, read_mounts
+
+    scope = {"panels_searched": ["."]}
+    try:
+        mounts = read_mounts(meta.root)
+    except PanelConfigError:
+        scope["message"] = "本次仅查当前面板索引。子面板登记表无法读取，可用 panel list 查看状态。"
+        scope["hint"] = ["--root", display_path(meta.root), "panel", "list"]
+        return {"search_scope": scope}
+    if indexed_boundaries(meta) != sorted(mount.directory for mount in mounts):
+        scope["message"] = "本次使用的索引与当前子面板登记范围不一致。可用 panel list 查看维护提示。"
+        scope["hint"] = ["--root", display_path(meta.root), "panel", "list"]
+        return {"search_scope": scope}
+    if not mounts:
+        return {"search_scope": scope} if getattr(args, "brief", False) else {}
+
+    scope["unsearched_children"] = [mount.name for mount in mounts]
+    scope["message"] = "本次仅查当前面板索引。"
+    limit = [f"--limit={args.limit}"]
+    disabled = [f"--disable-module={name}" for name in getattr(args, "disable_module", ())]
+    kind = [f"--kind={args.kind}"] if args.kind else []
+    if command == "search":
+        flags = ["--literal"] if getattr(args, "literal", False) else ["--content"]
+        if args.all_terms:
+            flags.append("--all-terms")
+        if not (args.scope or args.field or args.no_fuzzy or kind or disabled) and args.limit > 0:
+            scope["message"] += "用 panel ask --all 可继续搜索登记的子面板。"
+            scope["hint"] = ["--root", display_path(meta.root), "panel", "ask", "--all", "--brief",
+                             *flags, *limit, "--", "search", args.query]
+            return {"search_scope": scope}
+        options = [f"--{name}={value}" for name, value in (("scope", args.scope), ("field", args.field))
+                   if value is not None]
+        if args.no_fuzzy:
+            options.append("--no-fuzzy")
+        if getattr(args, "brief", False):
+            options.append("--brief")
+        query = ["search", *flags, *options, *kind, *limit, "--", args.query]
+    else:
+        query = ["find", "--content", *kind, *limit, "--", args.word]
+    scope["message"] += "可在指定子面板重跑此查询。"
+    scope["child_queries"] = {
+        mount.name: ["--root", display_path(os.path.join(meta.root, mount.directory)), *disabled, *query]
+        for mount in mounts
+    }
+    return {"search_scope": scope}
 
 
 def cmd_find(args):
@@ -59,6 +115,7 @@ def cmd_find(args):
     total = len(rows)
     rows = rows[:args.limit]
     if args.content:
+        content_diag.update(_local_content_scope(args, meta, "find"))
         content_diag.update(_next_check(args, args.word, (r["path"] for _, r in rows)))
     emit(cover(meta, "find", forms, len(rows),
                {"query": args.word, "kind_filter": args.kind, **content_diag}, total=total, man=man))
@@ -145,21 +202,36 @@ def cmd_search(args):
     total = len(candidates)
     shown = candidates[:args.limit]
     if "content" in fields:
+        content_diag.update(_local_content_scope(args, meta, "search"))
         content_diag.update(_next_check(args, args.query, (r[3]["path"] for r in shown)))
     forms = ["content:body" if field == "content" else f"manifest:{field}" for field in fields]
-    emit(cover(meta, "search", forms, len(shown), {
+    header = cover(meta, "search", forms, len(shown), {
         "query": args.query, "terms": [x[0] for x in terms],
         "mode": "LITERAL" if literal else "ALL" if args.all_terms else "ANY", "fields": fields,
         "scope": args.scope, "fuzzy": not (literal or args.no_fuzzy),
         **content_diag,
         "content_cap_bytes": int(DEFAULT_CONTENT_CAP_MB * 1024 * 1024),
-    }, total=total, man=man))
-    for _, score, matched, record, joint in shown:
+    }, total=total, man=man)
+
+    def search_row(candidate):
+        _, score, matched, record, joint = candidate
         focus = joint or content_focus(matched, frequency)
-        emit({"rec": "row", "path": record["path"], "kind": record["kind"],
-              "match_state": "candidate", "matched_by": matched,
-              **({"content_focus": focus} if focus else {}),
-              "score": round(score, 4)})
+        return {"rec": "row", "path": record["path"], "kind": record["kind"],
+                "match_state": "candidate", "matched_by": matched,
+                **({"content_focus": focus} if focus else {}), "score": round(score, 4)}
+
+    if getattr(args, "brief", False):
+        from wsidx_core.panel_views import content_location
+
+        keys = ("cmd", "query", "search_scope", "scope", "mode", "fields", "hits", "total_before_limit", "truncated",
+                "content_scanned", "content_unavailable", "content_prefix_only", "next_check", "next_step")
+        emit({"rec": "meta", "format": "brief", **{key: header[key] for key in keys if key in header},
+              **brief_status(header), "matches": [content_location(search_row(candidate)) for candidate in shown]})
+        return 0
+
+    emit(header)
+    for candidate in shown:
+        emit(search_row(candidate))
     if total > len(shown):
         note("★ search 候选已截断：共 %d 条，只显示 %d 条" % (total, len(shown)))
     return 0
