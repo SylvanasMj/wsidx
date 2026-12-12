@@ -7,6 +7,8 @@ import sys
 from functools import partial
 from importlib import import_module
 
+from wsidx_core.check_arguments import add_case_options, case_error
+
 from wsidx_core.contracts import (
     CANDIDATES_FILE,
     CURRENT_GENERATION_FILE,
@@ -191,12 +193,12 @@ def cmd_schema(args):
           "commands": [
               {"name": "build", "args": ["--force", "--content-cap-mb N"],
                "does": "遍历工作区，产出 manifest.jsonl(L0清单) + edges.jsonl(L2引用图) + meta.json(口径)"},
-              {"name": "line", "args": ["<相对路径或 panel:path>", "<行号>", "--end-line N"],
+              {"name": "line", "args": ["<相对路径或 panel:path>", "<行号>", "--end-line N", "--brief"],
                "does": "读取当前 Python 文件的指定行、所属定义和静态线索。不导入代码，也不运行测试。"},
               {"name": "find", "args": ["<词>", "--limit N", "--kind doc|code|binary|other", "--content", "--brief"],
                "does": "默认查文件路径与摘要。--content 扩展至正文，--kind 可限定文件类别。"},
               {"name": "context", "args": ["--limit N"], "does": "列出项目的入口、配置与测试线索。"},
-              {"name": "check", "args": ["<路径>", "--brief", "--limit N", "--task WORDS [--cases] | --graph-only", "--run PROGRAM ..."],
+              {"name": "check", "args": ["<路径>", "--brief", "--limit N", "--task WORDS [--cases] [--case-value VALUE] | --graph-only", "--run PROGRAM ..."],
                "does": "检查目标文件与关联测试，可执行指定的验证命令。"},
               {"name": "search", "args": ["<query>", "--all-terms", "--scope PATH", "--field F", "--content", "--literal", "--no-fuzzy", "--exact", "--brief"],
                "does": "★ 只读 manifest 的 path/basename/head（正文需显式开启），返回 lexical candidate。"
@@ -367,6 +369,7 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     line.add_argument("path", help="工作区相对路径或 panel:path")
     line.add_argument("line", type=int, help="行号，从 1 开始")
     line.add_argument("--end-line", type=int, help="同时展开到指定行（含），长段按页返回")
+    line.add_argument("--brief", action="store_true", help="保留定义行与绑定证据，省略定义跨度")
 
     f = sub.add_parser("find", help="在当前面板查路径和摘要。跨面板正文用 panel ask search 关键词 --content --all --brief")
     f.add_argument("word")
@@ -552,7 +555,7 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     selection = check.add_mutually_exclusive_group()
     selection.add_argument("--graph-only", action="store_true", help="仅按索引关系选测，省略断言字面量的有界搜索")
     selection.add_argument("--task", help="优先匹配调用或字符串的同一行，再按测试函数名查弱线索")
-    check.add_argument("--cases", action="store_true", help="配合 --task 展开参数化测试的代表性输入和期望原文")
+    add_case_options(check)
     check.add_argument("--junit-report", help="验证命令本次生成的 JUnit XML 路径，需要有已执行的测试")
     check.add_argument("--run", nargs=argparse.REMAINDER,
                        help="显式传入验证程序和参数；放在其他参数之后")
@@ -677,7 +680,14 @@ def main(argv=None, *, parser=None, client=None):
         style = choose(client)
         if style and show_help and parser is None:
             ap.description = introduction(style)
-    args = ap.parse_args(argv)
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as exc:
+        if exc.code == 2 and parser is None:
+            from wsidx_core.command_hints import explain_error
+
+            explain_error(argv, build_parser)
+        raise
     args._presentation = style
     if not args.cmd:
         (ap if show_help else build_parser()).print_help()
@@ -696,8 +706,8 @@ def main(argv=None, *, parser=None, client=None):
         if args.limit < 0:
             ap.error("--limit 必须大于或等于 0")
     if args.cmd == "check":
-        if args.cases and not args.task:
-            ap.error("--cases 需要配合 --task")
+        if error := case_error(args.task, args.cases, args.case_value):
+            ap.error(error)
         if args.task is not None and not args.task.strip():
             ap.error("--task 需要测试关键词")
         if args.depth < 1:

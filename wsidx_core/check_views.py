@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from wsidx_core.check_arguments import brief_command
 from wsidx_core.content_profile import node_type_of
 from wsidx_core.freshness import brief_status
 
@@ -29,21 +30,15 @@ def suggest_check(query, matches):
     if not query or not query.strip() or not (pair := check_pair(matches)):
         return {}
     panel, path = pair[0] or pair[1]
-    # Keep trailing options usable (people append --cases to the suggestion).
     target = f"{panel}:{path}" if panel is not None else path
-    flags = ["--brief", f"--task={query}"]
-    if target.startswith("-"):
-        flags.append("--")
-    argv = (["panel", "ask", *flags, "check", target] if panel is not None
-            else ["check", *flags, target])
-    return {"next_check": argv}
+    return {"next_check": brief_command("check", target, panel=panel is not None, task=query)}
 
 
 def _pick(row, *keys):
     return {key: row[key] for key in keys if key in row}
 
 
-def check_summary(header, rows, *, task_found=False):
+def check_summary(header, rows, *, task_found=False, directory="."):
     """Keep task evidence separate from graph links and weaker assertion leads."""
     scan = header["behavior_test_search"]
     task = scan.get("task")
@@ -64,20 +59,36 @@ def check_summary(header, rows, *, task_found=False):
             result["targets"].append(_pick(row, "path", "state", "index_state", "input", "candidates", "line", "message",
                                            "panel_hint"))
         elif section in ("behavior-task", "behavior-task-name"):
+            if (row.get("case_lookup", {}).get("state") == "not-found"
+                    and task.get("case_lookup", {}).get("returned")
+                    and not any("cases" in b for b in row.get("parameterization", ()))):
+                result["omitted_nonmatches"] = result.get("omitted_nonmatches", 0) + 1
+                continue
             test = _pick(row, "path", "function", "function_line", "line", "snippet", "context", "verification_state",
-                         "parameterization", "bindings")
+                         "bindings", "case_lookup")
             # function and function_line already identify the enclosing method.
             if owner := row.get("owner", {}).get("class"):
                 test["class_line"] = owner["line"]
-            if any(block.get("state") == "static" and "cases" not in block
-                   for block in test.get("parameterization", ())):
-                result["case_hint"] = "在原 check 的 --task 旁加 --cases，查看输入与期望原文。"
-            if any(b.get("truncated") for b in test.get("parameterization", ())):
-                result["range_hint"] = "样例有省略。用 line <工作区路径> <start_line> --end-line <end_line> 查看原文。"
+            if blocks := row.get("parameterization"):
+                test["parameterization"] = [dict(block) for block in blocks]
+                for block in test["parameterization"]:
+                    if block.get("truncated") or block.get("state") in ("partial", "unresolved"):
+                        path = test["path"] if directory == "." else f"{directory}/{test['path']}"
+                        if path.startswith("-"):
+                            path = "./" + path
+                        block["next_line"] = ["line", path, str(block["start_line"]),
+                                              "--end-line", str(block["end_line"])]
+                        result["range_hint"] = "按 next_line 查看当前原文。已知输入可用 --case-value 精确查找。"
+                    elif "cases" not in block and "case_lookup" not in test:
+                        result["case_hint"] = "加 --cases 看样例，或用 --case-value 指定输入。"
             test["match"] = "name-only" if section == "behavior-task-name" else "call-or-string"
             if pytest := row.get("pytest"):
                 test["pytest"] = {"verification_state": pytest["verification_state"],
                                   "nodes": [node["nodeid"] for node in pytest["nodes"]]}
+                if directory != "." and test["pytest"]["nodes"]:
+                    test["pytest"]["workspace_nodes"] = [
+                        f"{directory}/{node}" for node in test["pytest"]["nodes"]
+                    ]
                 if pytest["truncated"]:
                     test["pytest"].update(known=pytest["known"], truncated=True)
             result["task_tests"].append(test)
@@ -117,7 +128,8 @@ def brief_panel_checks(statuses, replies, *, task_found):
                 view[key] = True
         group = records[panel]
         if group and "behavior_test_search" in group[0]:
-            view.update(check_summary(group[0], group[1:], task_found=task_found))
+            view.update(check_summary(group[0], group[1:], task_found=task_found,
+                                      directory=status.get("path", ".")))
             # Panel names are routing aliases, not directory names. Project each file once.
             if panel != "." and "task_tests" in view:
                 paths = [test["path"] for test in view["task_tests"]]

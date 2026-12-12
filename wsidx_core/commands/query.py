@@ -2,7 +2,7 @@
 
 import os
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 
 from wsidx_core.content_profile import HEAD_CAP_MB
 from wsidx_core.content_readers import AnalysisModules, CONTENT_MODULES, record_content_state
@@ -13,7 +13,9 @@ from wsidx_core.freshness import brief_status, workspace_changes
 from wsidx_core.generation_store import is_sqlite_index
 from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.report import cover, emit, note
-from wsidx_core.search import content_focus, locate_content, match_fields, search_norm, search_terms, _search_field_values
+from wsidx_core.search import (
+    content_coverage, content_focus, locate_content, match_fields, search_norm, search_terms, _search_field_values,
+)
 from wsidx_core.store import IndexView, incoming_edge_reader, index_dir, load_index
 from wsidx_core.workspace_scan import load_ignore, walk
 
@@ -27,7 +29,7 @@ def _next_check(args, text, paths):
     if getattr(args, "_presentation", None):
         from wsidx_core.presentation import advise
 
-        advise(args._presentation, summary)
+        advise(args._presentation, summary, text)
     return summary
 
 
@@ -197,13 +199,14 @@ def cmd_search(args):
     candidates = []
     frequency = Counter()
     content_diag = {"content_scanned": 0, "content_bytes_read": 0}
+    by_ext = defaultdict(Counter)
     for record in man:
         path_norm = search_norm(record.get("path"))
         if scope and not (path_norm == scope or path_norm.startswith(scope + "/")):
             continue
         if args.kind and record.get("kind") != args.kind:
             continue
-        values = _search_field_values(record, fields, meta.root, modules, content_diag)
+        values = _search_field_values(record, fields, meta.root, modules, content_diag, by_ext)
         matched, coverage, tier, score = match_fields(terms, values, literal=literal, fuzzy=not args.no_fuzzy)
         if not matched or (args.all_terms and len(matched) != len(terms)):
             continue
@@ -215,6 +218,8 @@ def cmd_search(args):
     total = len(candidates)
     shown = candidates[:args.limit]
     if "content" in fields:
+        first_ext = (shown[0][3].get("ext") or "no_extension") if shown else None
+        content_diag.update(content_coverage(content_diag, by_ext, first_ext))
         content_diag.update(_local_content_scope(args, meta, "search"))
         content_diag.update(_next_check(args, args.query, (r[3]["path"] for r in shown)))
     forms = ["content:body" if field == "content" else f"manifest:{field}" for field in fields]
@@ -234,10 +239,10 @@ def cmd_search(args):
                 **({"content_focus": focus} if focus else {}), "score": round(score, 4)}
 
     if getattr(args, "brief", False):
-        from wsidx_core.panel_views import content_location
+        from wsidx_core.panel_views import CONTENT_FIELDS, content_location
 
         keys = ("cmd", "query", "search_scope", "scope", "mode", "fields", "hits", "total_before_limit", "truncated",
-                "content_scanned", "content_unavailable", "content_prefix_only", "next_check", "next_step")
+                *CONTENT_FIELDS, "next_check", "next_step")
         emit({"rec": "meta", "format": "brief", **{key: header[key] for key in keys if key in header},
               **brief_status(header), "matches": [content_location(search_row(candidate)) for candidate in shown]})
         return 0

@@ -13,11 +13,12 @@ Local workspace indexing for AI coding assistants. Find entry points, trace refe
 | 手里有一整段原文？ | `panel ask search "def calculate_total" --literal --brief` | 区分大小写。只记得几个词时用 `--content --all-terms`，要求同一文件命中所有词。 |
 | 改这段行为先看哪些测试？ | `panel ask check ".:filters.py" --task "groupby case_sensitive" --brief` | 看 `task_tests` 的命中行和相邻断言。`name-only` 仅命中函数名。有 `parameterization` 时加 `--cases` 看参数样例，运行前仍需确认 pytest 能收集该入口。 |
 | 只拿到文件和行号？ | `line tests/test_utils.py 132` | 读当前 Python 文件，查看所属类、函数、静态导入线索和候选测试节点。加 `--end-line 140` 看一段原文。 |
+| 已知 pytest 的输入值？ | `panel ask check "lib:utils.py" --task canonicalize_version --case-value="100!0.0" --brief` | 用项目自己的面板路径和关键词。查看 `case_lookup` 的输入、静态预期及断言行。动态值可能无法解析。 |
 | 谁引用这个文件？ | `panel ask refs "面板ID:相对路径" --brief` | 选中一项，把原简报通过管道传给同一工作区的 `panel expand refs - --item 1`，读取该代保存的证据。 |
 
 通过 MCP 接手时，用 `workspace_overview(panel=".")` 看根面板入口。已知目标可直接用 `find_references(target=".:src/module.py", format="brief")`。需要原文时，将同条路由的 `target`、`generation_id` 和所选 `item` 传给 `expand_evidence`，其中 `generation_id` 对应参数 `generation`。下面的示例演示首次建库到更新后复查。
 
-用 MCP 选测试时可直接调用 `workspace_workflow(search="tests", query="src/pricing.py", task="calculate_total")`。按 `next_cases` 展开参数样例。更多用法见[选测与范围](docs/usage.md#从关键词查到测试输入)和[可选的客户端偏好实验](docs/presentation.md)。
+用 MCP 选测试时可直接调用 `workspace_workflow(search="tests", query="src/pricing.py", task="calculate_total")`。已知字符串输入可加 `case_value`，想看样例可用 `next_cases`。简报中省略的参数表可按 `next_line` 查原文。部分 CLI 拼写错误会给出 `suggestion`，请先核对再重试。更多用法见[选测与范围](docs/usage.md#从关键词查到测试输入)和[可拆卸的客户端偏好](docs/presentation.md)。
 
 ## 它能做什么
 

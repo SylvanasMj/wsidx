@@ -21,10 +21,17 @@ def _pytest_scope(body):
             bindings.update(dict.fromkeys(node.names))
             continue
         name = binding_name(node)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("setattr", "delattr"):
-            if node.args and isinstance(node.args[0], ast.Name):
-                name = node.args[0].id
-                bindings[name] = None
+        mutated = None
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            mutated = node.value
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id in ("setattr", "delattr") and node.args):
+            mutated = node.args[0]
+        if mutated is not None:
+            while isinstance(mutated, ast.Attribute):
+                mutated = mutated.value
+            if isinstance(mutated, ast.Name):
+                bindings[mutated.id] = None
         elif name == "*":
             return None
         elif name is not None:
@@ -58,50 +65,77 @@ class PytestCandidates:
         self.module = None
         self.members = {}
         self.children = defaultdict(list)
-        self.collectible = set()
+        self.collectible = {}
         self.pytest_names = set()
         self.pytest_marks = set()
+        self.testcase_bases = {}
         filename = path.rsplit("/", 1)[-1]
-        if "::" in path or not (filename.startswith("test_") or filename.endswith("_test.py")):
+        if ("::" in path or not filename.endswith(".py")
+                or not (filename.startswith("test_") or filename.endswith("_test.py"))):
             return
         self.module = _pytest_scope(tree.body)
         if self.module is None or "__test__" in self.module:
             self.module = None
             return
 
-        # Only names in module scope can shadow these classes or the pytest module.
-        self.pytest_names = {
-            alias.asname or alias.name for stmt in tree.body if isinstance(stmt, ast.Import) for alias in stmt.names
-            if alias.name == "pytest" and self.module.get(alias.asname or alias.name) is alias
-        }
-        self.pytest_marks = {
-            alias.asname or alias.name
-            for stmt in tree.body if isinstance(stmt, ast.ImportFrom) and not stmt.level and stmt.module == "pytest"
-            for alias in stmt.names if alias.name == "mark" and self.module.get(alias.asname or alias.name) is alias
-        }
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Import):
+                module = None
+            elif isinstance(stmt, ast.ImportFrom) and not stmt.level:
+                module = stmt.module
+            else:
+                continue
+            for alias in stmt.names:
+                name = alias.asname or alias.name
+                if self.module.get(name) is not alias:
+                    continue
+                if (module, alias.name) == (None, "pytest"):
+                    self.pytest_names.add(name)
+                elif (module, alias.name) == ("pytest", "mark"):
+                    self.pytest_marks.add(name)
+                elif (module, alias.name) == (None, "unittest"):
+                    self.testcase_bases[name, "TestCase"] = alias.lineno
+                elif module in ("unittest", "unittest.case") and alias.name == "TestCase":
+                    self.testcase_bases[name, None] = alias.lineno
+        self._classes(tree.body, self.module)
+
+    def _is_testcase(self, expr, shadowed):
+        root, attr = (expr.value, expr.attr) if isinstance(expr, ast.Attribute) else (expr, None)
+        if not isinstance(root, ast.Name) or root.id in shadowed:
+            return False
+        line = self.testcase_bases.get((root.id, attr))
+        return line is not None and line < expr.lineno
+
+    def _classes(self, body, scope, prefix=""):
         classes, enabled = {}, {}
-        for node in tree.body:
-            if (not isinstance(node, ast.ClassDef) or self.module.get(node.name) is not node
-                    or node.keywords or not self._known_decorators(node)):
+        shadowed = scope if prefix else ()
+        for node in body:
+            if (not isinstance(node, ast.ClassDef) or scope.get(node.name) is not node
+                    or node.keywords or not self._known_decorators(node, shadowed) or len(node.bases) > 1):
                 continue
             base = None
-            if node.bases:
-                if len(node.bases) != 1 or not isinstance(node.bases[0], ast.Name):
+            testcase = bool(node.bases) and self._is_testcase(node.bases[0], shadowed)
+            if node.bases and not testcase:
+                if not isinstance(node.bases[0], ast.Name):
                     continue
                 name = node.bases[0].id
                 base = classes.get(name)
-                if base is None and not (name == "object" and name not in self.module):
+                if base is None and not (name == "object" and name not in self.module and name not in shadowed):
                     continue
             members = _pytest_scope(node.body)
             if members is None or "__init__" in members or "__new__" in members:
                 continue
-            classes[node.name] = node
+            if not testcase:
+                classes[node.name] = node
             self.members[node] = members
             if base is not None:
                 self.children[base].append(node)
             enabled[node] = _pytest_class_enabled(node, members, enabled.get(base, True))
-            if enabled[node] and node.name.startswith("Test"):
-                self.collectible.add(node)
+            if enabled[node] and (testcase or node.name.startswith("Test")):
+                self.collectible[node] = prefix + node.name
+                # TestCase collection selects methods only, not inner classes.
+                if not testcase:
+                    self._classes(node.body, members, prefix + node.name + "::")
 
     def _mark_binding(self, mark):
         if isinstance(mark, ast.Attribute):
@@ -121,9 +155,9 @@ class PytestCandidates:
                 return False
         return True
 
-    def parameterization(self, owner, function, lines=None):
+    def parameter_sources(self, owner, function):
         if not function.decorator_list or (owner is not None and owner not in self.members):
-            return []
+            return [], set()
         members = self.members.get(owner, {})
         decorators = [
             decorator for decorator in function.decorator_list
@@ -131,12 +165,17 @@ class PytestCandidates:
             and decorator.func.attr == "parametrize"
             and (binding := self._mark_binding(decorator.func)) is not None and binding not in members
         ]
-        return describe_parameterization(decorators, lines, self.pytest_names.difference(members))
+        return decorators, self.pytest_names.difference(members)
+
+    def parameterization(self, owner, function, lines=None):
+        decorators, names = self.parameter_sources(owner, function)
+        return describe_parameterization(decorators, lines, names)
 
     def for_definition(self, owner, function):
         nodes = []
         known = 0
-        if self.module is not None and self._known_decorators(function, self.members.get(owner, ())):
+        if (self.module is not None and function.name.startswith("test_")
+                and self._known_decorators(function, self.members.get(owner, ()))):
             if owner is None and self.module.get(function.name) is function:
                 nodes.append({"nodeid": f"{self.path}::{function.name}", "basis": "direct-definition"})
                 known = 1
@@ -153,7 +192,7 @@ class PytestCandidates:
                 known = len(candidates)
                 for cls in nsmallest(_PYTEST_NODE_CAP, candidates, key=lambda candidate: candidate.lineno):
                     nodes.append({
-                        "nodeid": f"{self.path}::{cls.name}::{function.name}", "class_line": cls.lineno,
+                        "nodeid": f"{self.path}::{self.collectible[cls]}::{function.name}", "class_line": cls.lineno,
                         "basis": "direct-definition" if cls is owner else "same-file-inheritance",
                     })
         return {"verification_state": "unverified", "nodes": nodes, "known": known, "truncated": known > len(nodes)}

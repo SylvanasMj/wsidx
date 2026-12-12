@@ -63,6 +63,7 @@ class _Binding:
     direct: bool
     origin: str | None = None
     value: ast.AST | None = None
+    imported: str | None = None
 
 
 def _scope_bindings(scope):
@@ -97,8 +98,10 @@ def _scope_bindings(scope):
             sep = "." if base and not base.endswith(".") else ""
             for alias in node.names:
                 name = alias.asname or alias.name.partition(".")[0]
-                origin = base + sep + alias.name
-                bindings[name].append(_Binding(node, "import", node in direct, origin))
+                imported = base + sep + alias.name
+                # "import a.b" binds a. Both "import a.b as c" and "from a import b" bind a.b.
+                origin = name if isinstance(node, ast.Import) and not alias.asname else imported
+                bindings[name].append(_Binding(node, "import", node in direct, origin, imported=imported))
             continue
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             for name in node.names:
@@ -168,7 +171,27 @@ class SourceContext:
                "snippet": self._snippet(line)}
         if binding.origin is not None:
             row["origin"] = binding.origin
+            if binding.imported != binding.origin:
+                row["imported"] = binding.imported
         return row
+
+    def _argument_clues(self, scopes, call):
+        """Only immediate name bindings. Following argument calls would branch the lookup."""
+        slots = []
+        for index, arg in enumerate(call.args[:_CLUE_LIMIT]):
+            if isinstance(arg, ast.Starred):
+                break  # Subsequent positions depend on the unpacked iterable.
+            slots.append(({"position": index}, arg))
+        slots.extend(({"keyword": kw.arg}, kw.value) for kw in call.keywords[:_CLUE_LIMIT] if kw.arg)
+        clues = []
+        for slot, arg in slots:
+            if (ref := _reference(arg)) and (binding := self._resolve(scopes, *ref, depth=_CLUE_LIMIT)):
+                slot.update((key, binding[key]) for key in ("name", "kind", "line", "origin", "imported", "known")
+                            if key in binding)
+                clues.append(slot)
+                if len(clues) == _CLUE_LIMIT:
+                    break
+        return clues
 
     def _resolve(self, scopes, site, name, depth=0):
         for index in range(len(scopes) - 1, -1, -1):
@@ -195,8 +218,14 @@ class SourceContext:
                 value = binding.value
                 call = isinstance(value, ast.Call)
                 if ref := _reference(value.func if call else value):
-                    if origin := self._resolve(scopes[:index + 1], *ref, depth + 1):
+                    enclosing = scopes[:index + 1]
+                    if origin := self._resolve(enclosing, *ref, depth + 1):
                         row["kind"] = "call-result" if call else "alias"
+                        if call and origin["kind"] != "ambiguous":
+                            callee = origin["via"][-1] if "via" in origin else origin
+                            callee["role"] = "callee"
+                            if arguments := self._argument_clues(enclosing, value):
+                                row["arguments"] = arguments
                         origin.setdefault("via", []).append(row)
                         return origin
             return row
@@ -209,12 +238,14 @@ class SourceContext:
                 if not terms or terms.intersection(use[2].split("."))]
         uses.sort(key=lambda use: (use[1].lineno != line, not use[0]))
         rows, seen = [], set()
-        for _, site, name in uses:
+        for called, site, name in uses:
             key = name, site.lineno
             if key in seen:
                 continue
             seen.add(key)
             if row := self._resolve(scopes, site, name):
+                if called and "via" not in row and row["kind"] != "ambiguous":
+                    row["role"] = "callee"
                 rows.append(row)
             if len(rows) == _CLUE_LIMIT:
                 break
@@ -284,11 +315,12 @@ def describe(data: bytes, path: str, line: int, end_line: int | None = None) -> 
     scopes = _enclosing_scopes(tree, line)
     result["owner"] = _owners(scopes)
     result["bindings"] = SourceContext(tree, lines).bindings(scopes, line)
-    definitions = scopes[1:]
-    owner = definitions[0] if definitions and isinstance(definitions[0], ast.ClassDef) else None
-    function_index = 1 if owner is not None else 0
-    if len(definitions) > function_index:
-        function = definitions[function_index]
-        if isinstance(function, _FUNCTIONS) and function.name.startswith("test_"):
+    owner = None
+    for function in scopes[1:]:
+        if isinstance(function, ast.ClassDef):
+            owner = function
+            continue
+        if function.name.startswith("test_"):
             result["pytest"] = PytestCandidates(tree, path.replace("\\", "/")).for_definition(owner, function)
+        break  # Local helpers belong to the enclosing test, never their own pytest node.
     return result

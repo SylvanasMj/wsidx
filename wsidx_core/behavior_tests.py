@@ -272,13 +272,12 @@ def _evidence(data, contracts, entries, records):
 
 
 def _task_functions(tree):
+    owner = tree if isinstance(tree, ast.ClassDef) else None
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
-            for method in node.body:
-                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name.startswith("test_"):
-                    yield node, method
+            yield from _task_functions(node)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-            yield None, node
+            yield owner, node
 
 
 def _task_nodes(function, *, assertions=False):
@@ -410,7 +409,8 @@ def _task_name_context(function, lines):
     return [_context_line(lines, first_call)] if first_call is not None else []
 
 
-def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_limit=None, case_details=False):
+def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_limit=None, case_details=False,
+                   case_value=None):
     if not terms:
         return []
     try:
@@ -438,7 +438,7 @@ def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_lim
             windows[line] = spans
     window_lines = sorted(windows)
     name_terms = [(re.compile(rf"(?:^|_){re.escape(term)}(?:_|$)"), term.startswith("test_")) for term in terms]
-    matches, name_matches = [], []
+    matches, name_matches, exact, name_exact = [], [], [], []
     pytest = source_context = None
     for owner, function in _task_functions(tree):
         if match := _task_match(function, lines, windows, window_lines):
@@ -453,36 +453,54 @@ def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_lim
             continue
         row.update(function=f"{owner.name}.{function.name}" if owner is not None else function.name,
                    function_line=function.lineno)
+        if path is not None and pytest is None and (case_value is not None or cap is None or len(candidates) < cap):
+            from wsidx_core.pytest_nodes import PytestCandidates
+            from wsidx_core.source_context import SourceContext
+
+            pytest = PytestCandidates(tree, path)
+            source_context = SourceContext(tree, lines)
+        if case_value is not None and pytest is not None:
+            from wsidx_core.pytest_cases import lookup_cases
+
+            decorators, names = pytest.parameter_sources(owner, function)
+            if decorators:
+                row["pytest"] = pytest.for_definition(owner, function)
+                if not row["pytest"]["known"]:
+                    decorators = []
+            lookup = lookup_cases(function, node if match else None, decorators, names, lines, case_value)
+            row["case_lookup"] = lookup
+            if lookup["known"]:
+                candidates = exact if match else name_exact
         if cap is None or len(candidates) < cap:
             context = (_task_context(function, node, lines, line) if match else
                        _task_name_context(function, lines))
             if context:
                 row["context"] = context
             if path is not None:
-                if pytest is None:
-                    from wsidx_core.pytest_nodes import PytestCandidates
-                    from wsidx_core.source_context import SourceContext
-
-                    pytest = PytestCandidates(tree, path)
-                    source_context = SourceContext(tree, lines)
                 row.update(source_context.task_clues(owner, function, row["line"], terms))
-                row["pytest"] = pytest.for_definition(owner, function)
+                if "pytest" not in row:
+                    row["pytest"] = pytest.for_definition(owner, function)
                 parameterization = pytest.parameterization(owner, function, lines if case_details else None)
                 if parameterization:
                     row["parameterization"] = parameterization
         candidates.append(row)
-    return matches + name_matches
+    return exact + name_exact + matches + name_matches
 
 
-def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry, task=None, case_details=False):
+def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry, task=None, case_details=False,
+                        case_value=None):
     scope = {"basis": "python-assertions", "files_read": 0, "bytes_read": 0, "known": 0, "linked": 0, "literal_only": 0,
              "scope": "indexed-python-test-paths", "skipped": 0}
     hits = []
-    task_hits, task_names = [], []
+    task_hits, task_names, exact, name_exact = [], [], [], []
     task_known = name_known = 0
     terms = set(_TASK_WORD.findall(task or ""))
     if task is not None:
         scope["task"] = {"terms": sorted(terms), "known": 0, "returned": 0, "parse_skipped": 0}
+        if case_value is not None:
+            lookup = {"value": case_value, "known": 0, "returned": 0, "unresolved": 0, "truncated": False,
+                      "state": "unresolved"}
+            scope["task"]["case_lookup"] = lookup
     check_assertions = bool(entries and (contracts or named_entry))
     if not (check_assertions or terms):
         return hits, scope
@@ -511,20 +529,27 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
             scope["skipped"] += 1
             continue
         if terms:
-            detail_limit = limit - len(task_hits)
-            name_detail_limit = limit - len(task_names)
+            # Earlier term-only hits cannot use up the detail budget of a later exact match.
+            detail_limit = limit - len(task_hits if case_value is None else exact)
+            name_detail_limit = limit - len(task_names if case_value is None else name_exact)
             candidates = _task_evidence(data, terms, path=path, detail_limit=detail_limit,
-                                        name_detail_limit=name_detail_limit, case_details=case_details)
+                                        name_detail_limit=name_detail_limit, case_details=case_details,
+                                        case_value=case_value)
             if candidates is None:
                 scope["task"]["parse_skipped"] += 1
             else:
                 for candidate in candidates:
+                    result = candidate.get("case_lookup")
+                    if result:
+                        lookup["known"] += result["known"]
+                        lookup["unresolved"] += bool(result["unresolved"])
+                        lookup["truncated"] |= result["truncated"]
                     if candidate["basis"] == _TASK_NAME_BASIS:
                         name_known += 1
-                        selected = task_names
+                        selected = name_exact if result and result["known"] else task_names
                     else:
                         task_known += 1
-                        selected = task_hits
+                        selected = exact if result and result["known"] else task_hits
                     if len(selected) < limit:
                         selected.append({"rec": "row", "verification_state": "candidate", "path": path, **candidate})
         if not check_assertions:
@@ -545,12 +570,19 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
             row["section"] = "behavior-literal"
     scope.update(known=len(hits), linked=primary, literal_only=len(hits) - primary)
     if task is not None:
-        task_names = task_names[:limit - len(task_hits)]
         task_known += name_known
-        task_hits.extend(task_names)
+        task_hits = (exact + name_exact + task_hits + task_names)[:limit]
+        if case_value is not None and terms:
+            from wsidx_core.pytest_cases import lookup_state
+
+            lookup["returned"] = sum(len(row["case_lookup"]["matches"]) for row in task_hits)
+            lookup["truncated"] |= bool(scope["skipped"] or scope["task"]["parse_skipped"]
+                                        or lookup["known"] > lookup["returned"])
+            lookup["state"] = lookup_state(lookup)
         scope["task"].update(known=task_known, returned=len(task_hits))
         if name_known:
-            scope["task"].update(name_known=name_known, name_returned=len(task_names))
+            returned = sum(row["basis"] == _TASK_NAME_BASIS for row in task_hits)
+            scope["task"].update(name_known=name_known, name_returned=returned)
         if task_known > len(task_hits):
             scope["task"]["hint"] = "还有候选未显示。可提高 --limit，比较实际输入与断言。"
         elif terms and not task_known:

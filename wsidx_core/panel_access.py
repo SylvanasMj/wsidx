@@ -94,34 +94,31 @@ class PanelTree:
             pending.extend(child for _, child in reversed(list(self.children(panel))))
 
 
-def owner_hint(root, path, *, command, task=None, cases=False, graph_only=False, limit=None, depth=2):
+def owner_hint(root, path, *, command, task=None, cases=False, case_value=None, graph_only=False, limit=None, depth=2):
     """Route only an unresolved relative path. Never run or replay validation."""
+    from wsidx_core.check_arguments import brief_command
     from wsidx_core.panels import query_path
 
     try:
         tree = PanelTree(Path(root))
-        panel, leaf = tree.owner(query_path(path))
+        name, separator, suffix = path.partition(":")
+        if separator:
+            panel, leaf = tree.resolve(name), query_path(suffix)
+        else:
+            panel, leaf = tree.owner(query_path(path))
     except (PanelConfigError, PanelRequestError, OSError):
         return {}
     if panel == tree.top:
         return {}
     target = f"{panel.id}:{leaf}"
-    flags = ["--brief"]
-    if task:
-        flags.append(f"--task={task}")
-    if cases:
-        flags.append("--cases")
-    if graph_only:
-        flags.append("--graph-only")
-    if limit and limit > 0:
-        flags.append(f"--limit={limit}")
     message = f"当前面板未收录此路径。按登记目录可改查 {target}，尚未核实该面板的索引。"
     if command == "refs":
         message += "以下为未筛选的引用简报。"
     elif depth != 2 or limit == 0:
         message += "面板简报使用默认深度和正数上限。"
-    return {"panel_hint": {"target": target, "message": message,
-                           "command": ["panel", "ask", *flags, "--", command, target]}}
+    argv = brief_command(command, target, task=task, cases=cases, case_value=case_value,
+                         graph_only=graph_only, limit=limit if limit and limit > 0 else None)
+    return {"panel_hint": {"target": target, "message": message, "command": argv}}
 
 
 def panel_snapshot(root, boundaries, generation=None, *, mount_path=None, require_relations=True):

@@ -1,0 +1,7 @@
+{
+  "gpt-6-luna": {"low": "coach", "high": "coach"},
+  "gpt-5.6-luna": {"low": "coach", "high": "coach"},
+  "gpt-6.1-terra": {"low": "verify", "high": "verify"},
+  "gpt-6.2-sol": {"low": "guided", "high": "guided"},
+  "gpt-6.3-astra": {"low": "guided", "high": "guided", "ultra": "guided"}
+}

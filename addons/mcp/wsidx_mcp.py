@@ -50,9 +50,11 @@ def build_server(root: Path, query_cache=None):
     from pydantic import PositiveInt, StringConstraints
 
     from wsidx_core.cli import build_parser, main as wsidx_main
+    from wsidx_core.check_arguments import case_error, check_flags
     from wsidx_core.panel_views import brief_reply
     from wsidx_core.query_cache import QueryCache, SAMPLE_SECONDS
     from wsidx_core.panels import is_basename_query
+    from wsidx_core.presentation import next_step, review
     from wsidx_core.report import collect_records
     from wsidx_core.sqlite_store import cache_index_reads
     from wsidx_core.workflow import literal_locations, locate, supplement
@@ -97,7 +99,7 @@ def build_server(root: Path, query_cache=None):
             "For literal results, follow next_search to expand the page when offered. "
             "next_check follows a test candidate, and next_check_basis shows which files were on the page. "
             "Follow supplied arguments for an impact branch. For tests use search='tests', "
-            "query=source path, task=symbol. Set cases=true for inline parameter examples. "
+            "query=source path, task=symbol. Use case_value for an exact input or cases=true for examples. "
             "Use search='line', query=Python file path and line=number for current source ownership. "
             "Cross-panel matches are candidates."
         ),
@@ -106,7 +108,8 @@ def build_server(root: Path, query_cache=None):
     def run_panel(*args: str):
         with cache_index_reads(read_cache), collect_records() as records:
             try:
-                code = wsidx_main([f"--root={root}", "panel", *args], parser=panel_parser)
+                # Apply per-request identity only at the MCP boundary.
+                code = wsidx_main([f"--root={root}", "panel", *args], parser=panel_parser, client={})
             except SystemExit:
                 code = 2
                 records.append({"rec": "error", "cmd": "panel", "exit_code": code,
@@ -184,9 +187,9 @@ def build_server(root: Path, query_cache=None):
         ctx: Context, query: text | None = None, search: Literal["path", "literal", "tests", "line"] = "path",
         include: Literal["none", "references", "impact"] = "none", limit: PositiveInt = 10,
         path: text | None = None, via: text | None = None, task: text | None = None, cases: bool = False,
-        line: PositiveInt | None = None, end_line: PositiveInt | None = None,
+        line: PositiveInt | None = None, end_line: PositiveInt | None = None, case_value: str | None = None,
     ) -> types.CallToolResult:
-        """Locate files or literals. For tests use search='tests', query=source path, task=symbol, cases=true for examples. For a current Python line use search='line', path, line and optional end_line. For impact, via selects a panel-relative first hop. Follow first_hop.follow_up or cross_from_first_hops. Use import_hint with the same generation."""
+        """For a known Python location use search='line', path, line and optional end_line. Find paths or literals. For tests use search='tests', query=source path, task=symbol and case_value for an exact input or cases=true for examples. For impact, via selects a panel-relative first hop. Follow first_hop.follow_up or cross_from_first_hops. Use import_hint with the same generation."""
         errors = (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)
         try:
             if path is not None and (search == "literal" or (query is not None and query != path)):
@@ -196,6 +199,8 @@ def build_server(root: Path, query_cache=None):
                 raise ValueError("请传入 query 或 path")
             if via is not None and include != "impact":
                 raise ValueError("via 适用于两层影响查询")
+            if case_value is not None and search != "tests":
+                raise ValueError("case_value 仅适用于 search='tests'")
             if search == "line":
                 if line is None or include != "none" or task is not None or cases:
                     raise ValueError("行查询需要文件路径和 line，可选 end_line，不可同时请求选测、引用或影响")
@@ -208,17 +213,26 @@ def build_server(root: Path, query_cache=None):
             if search == "tests":
                 if include != "none" or not task or not task.strip():
                     raise ValueError("选测需要 task 关键词，不能同时请求引用或影响")
-                flags = ["--cases"] if cases else []
+                if error := case_error(task, cases, case_value):
+                    raise ValueError(error)
+                flags = check_flags(task, cases=cases, case_value=case_value, limit=limit)
                 code, records = await asyncio.to_thread(
-                    run_panel, "ask", "--brief", f"--task={task}", f"--limit={limit}", *flags, "--", "check", query)
+                    run_panel, "ask", "--brief", *flags, "--", "check", query)
                 result = {"exit_code": code, "records": records}
-                if code == 0 and records:
+                if records:
                     panels = records[0].get("routes", []) + records[0].get("related_panels", [])
+                    review(_request_style(ctx), panels, mcp=True)
                     hints = [p.pop("case_hint", None) for p in panels]
                     for p in panels:
                         if "range_hint" in p:
-                            p["range_hint"] = "样例有省略。用 search='line', query=工作区路径, line=start_line, end_line=end_line 分页查看原文。"
-                    if any(hints):
+                            p["range_hint"] = "按 next_line 查看当前原文。已知输入可用 case_value 精确查找。"
+                            for hit in p["task_tests"]:
+                                for block in hit.get("parameterization", ()):
+                                    if argv := block.get("next_line"):
+                                        block["next_line"] = {"search": "line", "path": argv[1],
+                                                              "line": block["start_line"],
+                                                              "end_line": block["end_line"]}
+                    if code == 0 and any(hints):
                         result["next_cases"] = {"search": "tests", "query": query, "task": task,
                                                 "cases": True, "limit": limit}
                 return respond(result)
@@ -243,8 +257,8 @@ def build_server(root: Path, query_cache=None):
                 next_test = {"search": "tests", "query": target, "task": query, "limit": limit}
                 if style == "evidence":
                     next_test["cases"] = True
-                elif style == "guided":
-                    payload["next_step"] = "按 next_check 选测，next_cases 看样例。已有行号用 search='line' 加 path 和 line 查归属和导入。"
+                elif step := next_step(style, mcp=True):
+                    payload["next_step"] = step
                 payload["next_check"] = next_test
                 payload["next_check_basis"] = hint
             if first["truncated"]:

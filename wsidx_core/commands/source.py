@@ -20,6 +20,15 @@ def inspect_line(root, path, line, end_line=None):
         root = Path(long_path(root))
         location = source_location(root, path)
         if not location:
+            panel, sep, suffix = path.partition(":")
+            if sep and suffix.endswith((".py", ".pyi")) and "/" in suffix:
+                alternate = source_location(root, suffix)
+                if alternate and alternate["target"].partition(":")[0] == panel and alternate["target"] != path:
+                    request = {"search": "line", "path": alternate["target"], "line": line}
+                    if end_line is not None:
+                        request["end_line"] = end_line
+                    return 2, {"state": "unavailable", "executed": False, "suggestion": request,
+                               "message": "目录与面板前缀重复。确认目标后可按建议重查。"}
             raise ValueError("文件不存在或不在可读范围内。请用工作区相对路径或 panel:path")
         source = root / location["path"]
         if (source.suffix.lower() not in (".py", ".pyi") or source.is_symlink()
@@ -38,5 +47,16 @@ def inspect_line(root, path, line, end_line=None):
 
 def cmd_line(args):
     code, result = inspect_line(args.root, args.path, args.line, args.end_line)
+    if fix := result.get("suggestion"):
+        cmd = ["line", fix["path"], str(fix["line"])]
+        if args.end_line is not None:
+            cmd.extend(["--end-line", str(args.end_line)])
+        if args.brief:
+            cmd.append("--brief")
+        result["suggestion"] = cmd
+    if args.brief:
+        for definition in result.get("owner", {}).values():
+            definition.pop("start_line", None)
+            definition.pop("end_line", None)
     emit({"rec": "meta" if not code else "error", "cmd": "line", "exit_code": code, **result})
     return code

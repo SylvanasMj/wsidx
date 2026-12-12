@@ -205,11 +205,28 @@ def cmd_check(args):
         elif path not in seeds:
             outcome = live_check(root, path, records.get(path),
                                  collect_contract=None if args.graph_only else collect_contract)
-            if (outcome.get("index_state") == "unindexed" and "/" in path
-                    and getattr(args, "_pinned_index", None) is None):
+            panel = getattr(args, "_qualified_panel", None)
+            if panel and outcome.get("state") == "missing" and given.startswith(panel.path + "/"):
+                # Validate the proposed spelling against this exact manifest.
+                from wsidx_core.check_arguments import brief_command
+
+                shorter = given[len(panel.path) + 1:]
+                if shorter in records:
+                    target = f"{panel.id}:{shorter}"
+                    outcome["panel_hint"] = {
+                        "target": target, "message": "面板已包含此目录，索引中另有该相对路径。",
+                        "command": brief_command("check", target, task=args.task, cases=args.cases,
+                                                 case_value=args.case_value, graph_only=args.graph_only,
+                                                 limit=args.limit),
+                    }
+            elif (getattr(args, "_pinned_index", None) is None
+                    and ((outcome.get("index_state") == "unindexed" and "/" in path)
+                         or (":" in given and outcome.get("state") == "missing"))):
                 from wsidx_core.panel_access import owner_hint
 
-                outcome.update(owner_hint(root, path, command="check", task=args.task, cases=args.cases,
+                outcome.update(owner_hint(root, given if ":" in given else path,
+                                          command="check", task=args.task, cases=args.cases,
+                                          case_value=args.case_value,
                                           graph_only=args.graph_only, limit=args.limit, depth=args.depth))
             seeds[path] = outcome
             inputs.append({"rec": "row", "section": "target", "path": path, **outcome})
@@ -242,6 +259,7 @@ def cmd_check(args):
             root, records, contracts, args.limit, entries=entries,
             named_entry=not contracts and any(_entry_name(p, records) for p in entries),
             task=getattr(args, "task", None), case_details=getattr(args, "cases", False),
+            case_value=args.case_value,
         )
     rows.extend(behavior)
     validation = None
@@ -273,8 +291,13 @@ def cmd_check(args):
     if getattr(args, "brief", False):
         from wsidx_core.check_views import check_summary
 
+        summary = check_summary(header, rows)
+        if getattr(args, "_presentation", None) == "verify":
+            from wsidx_core.presentation import review
+
+            review(args._presentation, [summary])
         emit({"rec": "meta", "cmd": "check", "format": "brief", "generation": header["generation"],
-              **check_summary(header, rows)})
+              **summary})
         return 5 if issue_count else 0
     emit(header)
     for row in rows:

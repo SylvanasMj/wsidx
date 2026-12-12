@@ -9,6 +9,7 @@ _COMPLETE_CASE_LIMIT = 12
 _COMPLETE_LINE_LIMIT = 12
 _COMPLETE_BYTE_LIMIT = 640
 _INSPECT_LIMIT = 128
+_LOOKUP_LIMIT = 1024
 _PARAMETER_LIMIT = 16
 _SNIPPET_LIMIT = 240
 _SNIPPET_LINES = 6
@@ -165,3 +166,128 @@ def describe_parameterization(decorators, lines, pytest_names):
     if len(decorators) > _BLOCK_LIMIT:
         blocks[-1]["more_blocks"] = len(decorators) - _BLOCK_LIMIT
     return blocks
+
+
+def lookup_state(result):
+    if result["known"]:
+        return "matched"
+    if result["truncated"]:
+        return "truncated"
+    return "unresolved" if result["unresolved"] else "not-found"
+
+
+def _case_roles(function, task_node):
+    """Only a direct call identifies inputs. A name opposite it in == identifies an expectation."""
+    body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
+    if len(body) not in (1, 2) or not isinstance(body[-1], ast.Assert):
+        return None
+    assertion = body[-1]
+    assigned = None
+    if len(body) == 2:
+        first = body[0]
+        if isinstance(first, ast.Assign) and len(first.targets) == 1:
+            target = first.targets[0]
+        elif isinstance(first, ast.AnnAssign):
+            target = first.target
+        else:
+            return None
+        if not isinstance(target, ast.Name):
+            return None
+        assigned = target.id
+    expr = assertion.test
+    expected = None
+    if isinstance(expr, ast.Compare):
+        if len(expr.ops) != 1 or not isinstance(expr.ops[0], ast.Eq):
+            return None
+        expr, other = expr.left, expr.comparators[0]
+        if isinstance(other, ast.Call) and isinstance(expr, ast.Call):
+            return None
+        if isinstance(other, ast.Call) or (isinstance(other, ast.Name) and other.id == assigned):
+            expr, other = other, expr
+        if isinstance(other, ast.Name):
+            expected = other.id
+    if assigned:
+        if not isinstance(expr, ast.Name) or expr.id != assigned or expected == expr.id:
+            return None
+        expr = first.value
+    if not isinstance(expr, ast.Call) or (task_node is not None and task_node is not expr):
+        return None
+    arguments = [*expr.args, *(kw.value for kw in expr.keywords if kw.arg is not None)]
+    inputs = {arg.id for arg in arguments if isinstance(arg, ast.Name)}
+    if len(inputs) > 1:
+        inputs.discard(expected)
+    return (inputs, expected, assertion.lineno) if inputs else None
+
+
+def _named_case(row, lines, fields, name, expected, assertion_line):
+    result = {**_source_case(row, lines), "input": {"name": name, "value": fields[name].value},
+              "assertion_line": assertion_line}
+    cell = fields.get(expected)
+    if isinstance(cell, ast.Constant):
+        literal = cell.value
+        if (literal is None or isinstance(literal, int) and literal.bit_length() <= 63
+                or isinstance(literal, str) and len(literal) <= _SNIPPET_LIMIT):
+            result["expected"] = {"name": expected, "value": literal}
+    return result
+
+
+def lookup_cases(function, task_node, decorators, pytest_names, lines, value):
+    """Search literal inputs independently of the samples selected for --cases."""
+    result = {"known": 0, "matches": [], "unresolved": 0, "truncated": len(decorators) > _BLOCK_LIMIT}
+    roles = _case_roles(function, task_node) if decorators else None
+    if not decorators and any(isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
+                              and d.func.attr == "parametrize" for d in function.decorator_list):
+        result.update(unresolved=1, reason="unresolved-decorator")
+    parameters = {arg.arg for arg in (*function.args.args, *function.args.kwonlyargs)}
+    seen = set()
+    for call in decorators[:_BLOCK_LIMIT]:
+        argnames, values = _arguments(call)
+        names = _parameter_names(argnames)
+        indirect = call.args[2] if len(call.args) > 2 else next(
+            (kw.value for kw in call.keywords if kw.arg == "indirect"), None)
+        if not roles or not names or not parameters.issuperset(names):
+            result.update(unresolved=1, reason="unresolved-roles")
+            continue
+        if len(names) > _PARAMETER_LIMIT:
+            result["truncated"] = True
+            continue
+        if seen.intersection(names):
+            result.update(known=0, matches=[], unresolved=1, reason="duplicate-parameters")
+            break
+        seen.update(names)
+        if indirect is not None and not (isinstance(indirect, ast.Constant) and indirect.value is False):
+            result.update(unresolved=1, reason="indirect-parameters")
+            continue
+        inputs, expected, assertion_line = roles
+        columns = [name for name in names if name in inputs]
+        if not columns:
+            if names != [expected]:
+                result.update(unresolved=1, reason="unresolved-roles")
+            continue
+        if not isinstance(values, (ast.List, ast.Tuple)):
+            result.update(unresolved=1, reason="argvalues-expression")
+            continue
+        result["truncated"] |= len(values.elts) > _LOOKUP_LIMIT
+        for row in values.elts[:_LOOKUP_LIMIT]:
+            cells = _case_cells(row, argnames, len(names), pytest_names)
+            if (not cells or any(isinstance(cell, ast.Starred) for cell in cells)
+                    or isinstance(row, ast.Call) and any(kw.arg is None for kw in row.keywords)
+                    or not isinstance(argnames, ast.Constant) and isinstance(row, ast.Constant)):
+                result.update(unresolved=1, reason="unresolved-row")
+                continue
+            fields = dict(zip(names, cells))
+            if any(not isinstance(fields[name], ast.Constant) for name in columns):
+                result.update(unresolved=1, reason="input-expression")
+            column = next((name for name in columns if isinstance(fields[name], ast.Constant)
+                           and fields[name].value == value), None)
+            if column is None:
+                continue
+            result["known"] += 1
+            if len(result["matches"]) < _SAMPLE_LIMIT:
+                case = _named_case(row, lines, fields, column, expected, assertion_line)
+                result["matches"].append(case)
+                result["truncated"] |= bool(case.get("truncated"))
+            else:
+                result["truncated"] = True
+    result["state"] = lookup_state(result)
+    return result

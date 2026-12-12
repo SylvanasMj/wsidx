@@ -71,7 +71,8 @@ class IncompleteFollowupTests(unittest.TestCase):
 
                 [check_command] = plan["check_commands"]
                 self.assertEqual(check_command, ["panel", "ask", "--brief", "--task=RIGHT_PARENTHESIS", "--limit=5",
-                                                 "--", "check", "lib:reader.py"])
+                                                 "check", "lib:reader.py"])
+                self.assertTrue(self.call(*check_command, "--cases")[0]["related_panels"])
                 [followup] = self.call(*check_command)
                 [check_panel] = followup["related_panels"]
                 [test] = check_panel["task_tests"]

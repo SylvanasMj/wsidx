@@ -20,10 +20,12 @@ def first_hop_targets(panel, rows, *, brief=False):
     return targets
 
 
+CONTENT_FIELDS = ("content_scanned", "content_unavailable", "content_prefix_only", "content_by_extension")
 _ROUTE_FIELDS = ("panel", "path", "state", "generation_id", "baseline_integrity", "message", "hint", "exit_code")
 _QUERY_FIELDS = (
     "files_indexed", "hits", "total_before_limit", "truncated", "coverage_ratio",
     "artifact_version_ok", "relation_rules", "stale", "resolved", "ambiguous", "candidates", "edge_load_mode",
+    *CONTENT_FIELDS,
 )
 _ROW_FIELDS = {
     "search": ("rec", "path", "kind", "match_state", "matched_by", "content_focus"),
@@ -39,9 +41,6 @@ def compact_route(status, record=None):
     if probe := record.get("stale_probe"):
         route["stale_probe"] = {key: probe[key] for key in ("state", "checked", "changed", "unknown", "error")
                                 if key in probe}
-    for key in ("content_scanned", "content_unavailable", "content_prefix_only"):
-        if key in record:
-            route[key] = record[key]
     if doc := record.get("document_content"):
         route["document_content"] = doc.get("counts", {})
     return route
@@ -104,8 +103,7 @@ def brief_reply(command, routes, replies, cross_state, *, content=False):
             if rows and panel != "." and route.get("path"):
                 result["path"] = route["path"]
             result["matches"] = [content_location(row) for row in rows]
-            result.update((k, route[k]) for k in ("content_scanned", "content_unavailable", "content_prefix_only")
-                          if k in route)
+            result.update((k, route[k]) for k in CONTENT_FIELDS if k in route)
         elif command == "search":
             result["paths"] = [row["path"] for row in rows]
         else:

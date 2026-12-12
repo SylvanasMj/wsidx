@@ -8,6 +8,16 @@
 | `guided` 或未设置 | 帮助先指向跨面板搜索，提示如何继续查测试和按行核对 |
 | `evidence` | 帮助先给出按路径选测的命令。遇到合适的 Python 测试命中，在下一步选测建议里带上 `--cases` 或 `cases=true` |
 | `auto` | 用调用方提供的模型和档位精确匹配 `WSIDX_PROFILES`。未知组合或配置无效时保留通用行为 |
+| `coach` | 提醒保留子命令，区分示例开关与具体输入。若把 Python 文件名当正文查，另提示顶层行查询 |
+| `verify` | 对第一个展示的测试提供可选的 `review_line`，由调用者决定是否打开当前断言 |
+
+### 拆装与偏好
+
+`addons/client_profiles/` 单独承载模型映射及 `coach`、`verify`。不复制这个目录即可拆下。重启 CLI 或 MCP 后，相关模式回退到 `guided`，无需更新索引。原有的 `guided`、`evidence`、`off`、参数纠错和静态分析由核心提供。默认不加载模型映射。
+
+[示例映射](../addons/client_profiles/profiles.example.json)只用于试验。若要使用，在启动进程前将文件的 JSON 文本设为 `WSIDX_PROFILES`，同时指定 `WSIDX_ADAPT=auto`。档位允许独立配置。示例没有预设某一档更可靠。未配置映射时，也可以显式选 `WSIDX_ADAPT=coach` 或 `verify`。可选模块不执行建议，不读取历史会话，也不改变已查到的事实。
+
+MCP 的 `wsidx.dev/client` 对象还接受 `reasoning_effort` 作为 `effort` 的别名。在 `auto` 模式，如果宿主确实知道某次需要更多指引，可只传 `{"preference":"coach"}`，这次请求优先采用明确偏好。后续调用重新选择。没有身份信息时无需推断模型。
 
 ## CLI
 

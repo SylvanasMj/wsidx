@@ -5,9 +5,39 @@ import io
 import os
 import re
 import unicodedata
+from collections import Counter, defaultdict
 
+from wsidx_core.content_profile import CODE_EXT
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
 from wsidx_core.content_readers import CONTENT_MODULES, record_content_state
+
+
+def content_coverage(diag, by_ext, matched):
+    """Break down actual reads only when coverage is limited, independent of the hit limit."""
+    failures = diag.get("content_unavailable", {})
+    if not (failures.keys() - {"opaque"} or diag.get("content_prefix_only")):
+        return {}
+    # Keep the first hit's type and the largest gaps visible. Preserve counts
+    # for remaining code extensions separately, even if no code matched.
+    def priority(ext):
+        counts = by_ext[ext]
+        return (ext != matched, -counts["unreadable"], -counts["prefix_only"],
+                ext not in CODE_EXT, -counts["unavailable"], -counts["scanned"], ext)
+
+    visible = set(sorted(by_ext, key=priority)[:3])
+    groups = defaultdict(Counter)
+    for ext, counts in by_ext.items():
+        key = ext if ext in visible else "other_code" if ext in CODE_EXT else "other"
+        groups[key].update(counts)
+    detail = {}
+    for ext, counts in sorted(groups.items()):
+        row = {"scanned": counts["scanned"], "unavailable": counts["unavailable"]}
+        if counts["prefix_only"]:
+            row["prefix_only"] = counts["prefix_only"]
+        if len(failures) > 1 and counts["unreadable"]:
+            row["unreadable"] = counts["unreadable"]
+        detail[ext] = row
+    return {"content_by_extension": detail}
 
 
 def search_norm(value):
@@ -23,7 +53,7 @@ def search_terms(query):
     return [(x, term) for x in raw if (term := search_norm(x))]
 
 
-def _search_field_values(record, fields, root, modules, diag):
+def _search_field_values(record, fields, root, modules, diag, by_ext):
     values = {
         "path": record.get("path") or "",
         "basename": os.path.basename(record.get("path") or ""),
@@ -34,18 +64,29 @@ def _search_field_values(record, fields, root, modules, diag):
         cap = int(DEFAULT_CONTENT_CAP_MB * 1024 * 1024)
         text, state = modules.read(path, cap, size=record.get("size"))
         record_content_state(diag, record, state)
+        ext = record.get("ext") or "no_extension"
+        # Keep arbitrary filename suffixes from growing the report or its working set.
+        if ext not in CODE_EXT and ext != "no_extension" and ext not in by_ext:
+            if len(by_ext) >= 32 or not re.fullmatch(r"\.[a-z0-9_+-]{1,12}", ext):
+                ext = "other"
+        counts = by_ext[ext]
         if text is not None:
             diag["content_scanned"] += 1
+            counts["scanned"] += 1
             try:
                 size = os.path.getsize(path)
                 diag["content_bytes_read"] += min(size, cap)
                 if size > cap and record.get("ext") not in CONTENT_MODULES:
                     diag["content_prefix_only"] = diag.get("content_prefix_only", 0) + 1
+                    counts["prefix_only"] += 1
             except OSError:
                 pass
         else:
             unavailable = diag.setdefault("content_unavailable", {})
             unavailable[state] = unavailable.get(state, 0) + 1
+            counts["unavailable"] += 1
+            if state == "unreadable":
+                counts["unreadable"] += 1
         values["content"] = text or ""
     return {k: v for k, v in values.items() if k in fields}
 

@@ -160,6 +160,28 @@ CLI 的 `impact 文件路径 --brief` 返回同一批影响证据，以及各层
 
 行查询的 `owner` 给出类和函数的位置，`bindings` 给出可静态追溯的局部定义、赋值或导入。选测简报只给相关名称的线索，用 `class_line`、`function_line` 标出所属定义。分支、动态替换和复杂赋值仍需核对。测试节点仅供选择，查询不会导入业务模块或启动 pytest。需要确认能否执行时，在项目环境另行收集和运行。
 
+### 已知测试输入时
+
+例如，在 packaging 25.0 中，假设源码目录登记为 `lib`，测试面板已声明依赖它。要查 `100!0.0` 的默认规范化结果，可在这个工作区的根目录运行：
+
+```text
+wsidx.cmd panel ask check lib:utils.py --task canonicalize_version --case-value="100!0.0" --brief
+```
+
+MCP 等价调用为 `workspace_workflow(search="tests", path="lib:utils.py", task="canonicalize_version", case_value="100!0.0")`。单根索引的 `check` 也接受相同选项。任务关键词仍限定测试候选。本功能在这些候选的参数表中精确比较字符串输入，保留空格和大小写，允许空字符串，最多 1024 字符。输入以短横线开头时用 `--case-value=-x`。只查字面量位置仍可使用 rg 或 `--literal`。
+
+1. 先看各面板的 `scan.task.case_lookup`。有匹配会优先展示。即使 `state=matched` 也要检查 `truncated` 和 `unresolved`，其他项可能超限或不能静态判断。`not-found` 只说明本次分析边界内未命中。确认 `files_read`、面板范围和本次跳过项后再判断。
+2. 在 `task_tests[].case_lookup.matches` 看源表行号、原文和 `input`。简单的直接调用与等值断言可附带 `expected` 和 `assertion_line`。例如上述测试的参数行是 80，字符串预期为 `100!0`，实际断言在 87。多断言、复杂表达式、间接参数和动态表可能返回 `unresolved`。只识别已有语法树里的静态线索，不运行测试代码。
+3. 每块最多检查前 1024 项，每个测试最多给出 4 条匹配。只请求精确输入且已经找到匹配时，简报用 `omitted_nonmatches` 计数略去的已确认非命中。加 `--cases` 同时查看样例。`--cases` 不带参数。表格有省略时，CLI 的 `next_line` 是参数数组，MCP 的 `next_line` 是可再次传给 `workspace_workflow` 的参数对象。它们指向测试文件。跨面板时 `pytest.nodes` 仍以面板为根，`pytest.workspace_nodes` 以工作区为根。
+
+普通 `line` 查询可加 `--brief` 省略定义跨度。输出里 `role=callee` 标记直接调用方，`via[].arguments` 是有限的直接参数绑定线索。例如 `env = Environment(undefined=StrictUndefined)` 的构造器是 `Environment`。遇到点号导入时，`origin` 表示名称绑定，`imported` 可记录不同的导入路径。约定命名的嵌套测试类和直接继承标准库 `TestCase` 的部分写法能返回候选；`.pyi` 仍可查行，默认不给 pytest 节点。
+
+### 出错后如何继续
+
+例如 `ask check lib:utils.py` 漏了 `panel`，或把结束行写成 `line tests/test_utils.py 68 84`。可识别的参数错误会在标准错误末尾附一条 JSON 建议，退出码仍为 2。读取 `suggestion` 的参数数组并核对工作区与意图后再发起新请求。已经解析的路径错误可在回包中看到 `panel_hint.command` 或 `suggestion`。不会自动重跑。原命令若请求外部验证，请自行检查，提示不代为拼接执行程序。语法通过也不能保证文件存在。
+
+当正文搜索遇到读取问题或只读了前缀时，可通过 `content_by_extension` 核对不同文件后缀的影响。明细最多列三组后缀，其余合并。无后缀只表示文件名特征。全局完整性、未读原因和本次读取范围仍需分别看。
+
 ### 可选的只读 MCP 插件
 
 已知源码时可直接调用 `workspace_workflow(search="tests", query="src/dotenv/main.py", task="set_key")`。字面检索可以同时返回 `next_search`（扩查位置）和 `next_check`（查看候选测试）。自动扩查建议最多到 100 条，之后建议缩小关键词。为给出选测线索，首屏截断后从同一次 rg 输出额外查看最多 128 条记录、256 KiB、32 个 Python 路径。这些限制只约束额外解析，rg 本身仍会搜完整个指定范围。`next_check_basis` 标明选取依据、是否在首屏和抽样限制。文件同名不证明测试覆盖实现。选测返回的 `next_cases` 可继续展开参数化样例，也可显式传 `cases=true`。这些入口不运行测试。使用[按客户端调整提示](presentation.md)可以改变建议，不改变当前查询的证据。

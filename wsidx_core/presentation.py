@@ -1,39 +1,39 @@
 """Opt-in presentation preferences. No discovery of processes, user files or session history."""
 
-import json
+from functools import lru_cache
 import os
 
 
+@lru_cache(maxsize=1)
+def _profiles():
+    # Load only the shipped extension, never an "addons" package from the inspected project.
+    from importlib.util import module_from_spec, spec_from_file_location
+    from pathlib import Path
+
+    file = Path(__file__).resolve().parents[1] / "addons/client_profiles/profile.py"
+    if not file.is_file():
+        return None
+    spec = spec_from_file_location("_wsidx_client_profiles", file)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def choose(client=None):
-    """Return a view for this request only. The host owns the identity and mapping."""
+    """Resolve anew for each request. Only the extension code is cached."""
     mode = os.environ.get("WSIDX_ADAPT", "guided")
     if mode in ("guided", "evidence"):
         return mode
-    if mode != "auto":
+    if mode not in ("auto", "coach", "verify"):
         return None
-    if client is None:
-        model = os.environ.get("WSIDX_MODEL")
-        effort = os.environ.get("WSIDX_REASONING_EFFORT")
-    elif isinstance(client, dict):
-        model, effort = client.get("model"), client.get("effort")
-    else:
-        return None
-    if not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (model, effort)):
-        return None
-    raw = os.environ.get("WSIDX_PROFILES", "")
-    if not raw or len(raw) > 16384:
-        return None
-    try:
-        rules = json.loads(raw)
-    except (ValueError, RecursionError):
-        return None
-    by_effort = rules.get(model) if isinstance(rules, dict) else None
-    value = by_effort.get(effort) if isinstance(by_effort, dict) else None
-    return value if value in ("guided", "evidence") else None
+    profiles = _profiles()
+    if profiles is None:
+        return "guided"
+    return profiles.resolve(client) if mode == "auto" else mode
 
 
 def introduction(style):
-    if style == "guided":
+    if style != "evidence":
         return ("跨目录找实现与测试，先用 panel ask search <关键词> --content --all --brief，"
                 "再照 next_check 查函数。已有断言行号可用 line <路径> <行号> 查所属类和导入。"
                 "单独 find 默认只查当前面板的路径与摘要。")
@@ -41,7 +41,28 @@ def introduction(style):
             "直接看候选的参数化样例。只知道关键词先用 panel ask search <关键词> --content --all --brief。")
 
 
-def advise(style, summary):
+def next_step(style, *, mcp=False):
+    if style in ("coach", "verify"):
+        return _profiles().guidance(style, mcp=mcp)
+    if style == "guided":
+        if mcp:
+            return "按 next_check 选测，已知输入用 case_value。用 search='line' 加 path 和 line 查归属和导入。"
+        return "照 next_check 选测，--cases 看样例，--case-value=值 查输入。已知行号用顶层 line <路径> <行号>。"
+
+
+def review(style, groups, *, mcp=False):
+    if style != "verify":
+        return
+    for group in groups:
+        for test in group.get("task_tests", ()):
+            path = group.get("workspace_paths", {}).get(test["path"], test["path"])
+            if path.startswith("-"):
+                path = "./" + path
+            test["review_line"] = _profiles().review_step(path, test["line"], mcp=mcp)
+            return
+
+
+def advise(style, summary, query=""):
     """Change a proposed next step, never the scope or evidence of the current request."""
     if not style:
         return
@@ -50,6 +71,8 @@ def advise(style, summary):
             argv = summary["next_check"]
             argv.insert(argv.index("--brief") + 1, "--cases")
         else:
-            summary["next_step"] = "照 next_check 选测，参数样例加 --cases。已有行号用 line <工作区路径> <行号> 查归属和导入。"
-    elif style == "guided" and summary.get("hint") and "--all" in summary["hint"]:
+            summary["next_step"] = next_step(style)
+    elif style != "evidence" and summary.get("hint") and "--all" in summary["hint"]:
         summary["next_step"] = "需要源码或测试时，先照 hint 扩大搜索范围，再判断有没有命中。"
+    if style == "coach" and query.lower().endswith((".py", ".pyi")):
+        summary["next_step"] = _profiles().path_guidance()
