@@ -212,7 +212,7 @@ def _routes(tree, args):
 def _read(parser, dispatch, root, index, command, queries, limit, content=False, *,
           exact_field=None, exact_path=False, reference_offset=None, selected_item=False, overview_brief=False,
           graph_only=False, task=None, cases=False, case_value=None, literal=False, all_terms=False, qualified=None,
-          prefix=(), local=False):
+          prefix=(), local=False, bind_context=False):
     disabled = [flag for flag in prefix if flag.startswith("--disable-module=")]
     argv = ["--root", str(root), *disabled, command, "--limit", str(limit)]
     if command == "context":
@@ -235,9 +235,7 @@ def _read(parser, dispatch, root, index, command, queries, limit, content=False,
     parsed = parser.parse_args(argv)
     # Dispatch runs inside a child. Routed corrections use the caller's root,
     # while commands local to a context record address that child's own index.
-    parsed._cli_prefix = prefix
-    if command == "context" and (queries[0] or prefix):
-        parsed._cli_prefix = ("--root", display_path(root), *disabled)
+    parsed._cli_prefix = ("--root", display_path(root), *disabled) if bind_context else prefix
     parsed.local = local
     parsed._pinned_index = index
     parsed._qualified_panel = qualified
@@ -442,13 +440,15 @@ def _ask(tree, args, parser, dispatch):
             if args.command in PATH_COMMANDS or exact_field == "path":
                 assert_owned(root, query, status["panel_boundaries"])
             exact_path = args.command in PATH_COMMANDS and not is_basename_query(args.query)
+            bind_context = (args.command == "context" and args._cli_transport
+                            and (panel != tree.top or bool(query or prefix)))
             code, records = _read(parser, dispatch, root, index, args.command, [query], limit, args.content,
                                   exact_field=exact_field, exact_path=exact_path,
                                   overview_brief=overview_brief, graph_only=args.graph_only, task=args.task,
                                   cases=args.cases, case_value=args.case_value,
                                   literal=args.literal, all_terms=args.all_terms,
                                   qualified=panel if route_by == "qualified-path" else None,
-                                  prefix=prefix, local=args.local)
+                                  prefix=prefix, local=args.local, bind_context=bind_context)
             status["exit_code"] = code
             if args.content and not compact and code == 0:
                 status["content_scanned"] = records[0]["content_scanned"]

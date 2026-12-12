@@ -5,6 +5,7 @@ from heapq import nsmallest
 from os.path import abspath
 from pathlib import Path
 
+from wsidx_core.commands.common import direct_scope_ready
 from wsidx_core.content_profile import node_type_of
 from wsidx_core.edge_access import EDGE_FILE, IncomingEdgeIndex, scan_edges
 from wsidx_core.generation_store import close_index_reads, is_sqlite_index
@@ -190,6 +191,8 @@ def cmd_check(args):
     if not idx:
         return 2
     manifest, _, meta = idx
+    if not direct_scope_ready(args, meta):
+        return 2
     root = Path(meta.root).resolve()
     records = {record["path"]: record for record in manifest}
     seeds = {}

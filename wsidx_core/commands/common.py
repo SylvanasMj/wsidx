@@ -3,7 +3,29 @@
 import json
 import sys
 
-from wsidx_core.report import note
+from wsidx_core.report import emit, note
+
+
+def direct_scope_ready(args, meta):
+    """Direct refs/check can replay an old hint long after a panel was moved."""
+    if getattr(args, "_pinned_index", None) is not None:
+        return True  # Already checked by ready_panel, including historical views.
+    from wsidx_core.filesystem_paths import display_path
+    from wsidx_core.panel_access import scope_state
+    from wsidx_core.panels import PanelConfigError, panel_boundaries
+
+    try:
+        state = scope_state(meta.root, meta, panel_boundaries(meta.root))
+    except PanelConfigError as exc:
+        state, message, action = "unreadable-registry", str(exc), "list"
+    else:
+        if state == "ready":
+            return True
+        message, action = "索引与当前面板范围或 Python 包路径不一致，未查询关系。请维护后重试。", "maintain"
+    emit({"rec": "error", "cmd": args.cmd, "ok": False, "exit_code": 2,
+          "state": state, "message": message,
+          "hint": ["--root", display_path(meta.root), "panel", action]})
+    return False
 
 
 def read_stdin_paths(args):

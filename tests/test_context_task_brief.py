@@ -1,9 +1,12 @@
 """Task follow-ups stay available and scoped in context briefs."""
 
+import os
 from pathlib import Path
 import unittest
 
 from test_correctness_milestone import make_workspace, run_cli
+from wsidx_core.cli import main
+from wsidx_core.report import collect_records
 
 
 class ContextTaskBriefTests(unittest.TestCase):
@@ -72,3 +75,43 @@ class ContextTaskBriefTests(unittest.TestCase):
             retry_queries = retry_route["next_queries"]
             self.assertEqual(["focus", "--", "--secure"], retry_queries["task_files"][-3:])
             self.assertEqual(".", self.call(root, *retry_queries["task_text"])[0]["routes"][0]["panel"])
+
+    def test_full_context_templates_replay_from_the_original_directory(self):
+        scratch = make_workspace()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name).resolve()
+        child = root / "unit source"
+        child.mkdir()
+        for folder, name in ((root, "top"), (child, "child")):
+            (folder / "main.py").write_text(f"def {name}(): pass\n")
+            (folder / f"test_{name}.py").write_text(f"from main import {name}\n")
+        self.call(root, "panel", "register", "unit", child.name)
+        self.call(child, "panel", "maintain")
+        self.call(root, "panel", "maintain")
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(root)
+
+        def query(*argv, cli_actions=True):
+            with collect_records() as rows:
+                code = main(argv, client={}, cli_actions=cli_actions)
+            self.assertEqual(0, code, (argv, rows))
+            return rows
+
+        ask = ("panel", "ask", "--to=unit", "--full", "context")
+        actions = query(*ask)[1]["record"]["next_queries"]
+        for key in ("reference_lookup", "before_or_after_edit"):
+            with self.subTest(key=key):
+                *argv, placeholder = actions[key]
+                self.assertEqual("<workspace-relative path>", placeholder)
+                rows = query(*argv, "main.py")
+                self.assertEqual(["test_child.py"], [r["path"] for r in rows[1:] if r["path"] != "main.py"])
+
+        top = query("panel", "ask", "--to=.", "--full", "context")[1]["record"]["next_queries"]
+        self.assertEqual(["refs", "<workspace-relative path>"], top["reference_lookup"])
+        self.assertEqual(["check", "<workspace-relative path>"], top["before_or_after_edit"])
+        bound = query("--root", str(root), *ask, cli_actions=False)[1]["record"]["next_queries"]
+        self.assertEqual(top, bound)
+        disabled = "--disable-module=office"
+        tasked = query(disabled, *ask, "child")[1]["record"]["next_queries"]
+        for argv in tasked.values():
+            self.assertEqual(["--root", str(child), disabled], argv[:3])

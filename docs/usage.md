@@ -154,7 +154,9 @@ CLI 的 `impact 文件路径 --brief` 返回同一批影响证据，以及各层
 
 知道关键词但不清楚所属面板时，用 `panel ask search set_key --content --brief` 查根面板。先看 `search_scope`，它列出已查询的面板以及尚未查的直接子面板。即使 `partial=false`，范围也可能仅为根面板。按 `hint` 加 `--all` 才会搜索整个登记树。独立的 `search set_key --content --brief` 也能返回行号。`search --all` 仅要求所有关键词同时命中，跨面板要用 `panel ask --all`。
 
-已知路径时，优先用 `panel ask check src/dotenv/main.py --task set_key --brief`。独立 `check` 或 `refs` 的目标不在当前面板索引、但路径落在已登记的子目录时，查看 `panel_hint.command`。该建议按目录推断归属，不证明子面板已收录目标，不执行验证命令，也不会自动重放 `--run`。带 `--state` 等筛选的引用查询、指定非默认深度的检查和上限为零的查询，会建议直接在所属子面板运行原类型的查询，以保留这些条件。此时按独立 `refs` 或 `check` 格式读结果。面板路径纠错会保留 `--local`。
+已知路径时，优先用 `panel ask check src/dotenv/main.py --task set_key --brief`。独立 `check` 或 `refs` 的目标落在已登记的子目录时，查看 `panel_hint.command`。例如 `lib` 已划给子面板，`refs lib/paint.py` 会提示去子面板查，避免误选 `archive/lib/paint.py`。该建议按目录推断归属，不证明子面板已收录目标，也不会自动重放 `--run`。面板路径纠错会保留 `--local`。
+
+带 `--state` 等筛选的引用查询、指定非默认深度的检查和上限为零的查询，会建议直接在所属子面板运行原类型的查询。可在末尾追加选项，结果按独立 `refs` 或 `check` 格式读取，仅覆盖该面板。两条独立命令在运行时会核对索引与当前登记范围、Python 包路径。遇到 `scope-outdated` 时先核对 `hint` 指向的目录，维护后再查。通过此项检查仍需留意尚未上报的源码变化。
 
 选测结果中的 `parameterization` 给出 pytest 参数表的源码范围和可静态识别的条目数。保留原查询，加 `--cases` 展开。每个候选最多四个参数块。最多 12 项、12 行且不超过 640 个 UTF-8 字节的静态短表逐项列出，其余每块抽样最多四项，优先保留首尾空白差异。长表从首尾各 64 项中选取。每项最多六行、240 字符。检查 `truncated` 和 `more_blocks` 了解省略。动态生成、星号展开等情况可见 `unresolved` 或 `partial`。静态条目数不代表 pytest 实际收集数。
 
@@ -182,7 +184,7 @@ MCP 等价调用为 `workspace_workflow(search="tests", path="lib:utils.py", tas
 
 例如 `ask check lib:utils.py` 漏了 `panel`，或把结束行写成 `line tests/test_utils.py 68 84`。可识别的参数错误会在标准错误末尾附一条 JSON 建议，退出码仍为 2。读取 `suggestion` 的参数数组并核对工作区与意图后再发起新请求。已经解析的路径错误可在回包中看到 `panel_hint.command` 或 `suggestion`。不会自动重跑。原命令若请求外部验证，请自行检查，提示不代为拼接执行程序。语法通过也不能保证文件存在。
 
-如果补上 `panel` 后仍有参数冲突，例如 `ask check x.py --content`，诊断只给出 `reason` 和 `executed: false`。没有 `suggestion` 时，请根据原因确认意图后改写命令。
+如果补上 `panel` 后仍有参数冲突，例如 `ask check x.py --content`，诊断只给出 `reason` 和 `executed: false`。独立 `check` 能检查多个文件，`check a.py --task paint --cases b.py` 既可能多给了一个目标，也可能想查字符串输入。前者用 `check a.py b.py --task paint --cases`，后者用 `check a.py --task paint --case-value=b.py`。单目标的 `panel ask check` 仍可提示查值写法。
 
 当正文搜索遇到读取问题或只读了前缀时，可通过 `content_by_extension` 核对不同文件后缀的影响。明细最多列三组后缀，其余合并。无后缀只表示文件名特征。全局完整性、未读原因和本次读取范围仍需分别看。
 

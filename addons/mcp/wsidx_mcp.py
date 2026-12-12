@@ -109,7 +109,8 @@ def build_server(root: Path, query_cache=None):
         with cache_index_reads(read_cache), collect_records() as records:
             try:
                 # Apply per-request identity only at the MCP boundary.
-                code = wsidx_main([f"--root={root}", "panel", *args], parser=panel_parser, client={})
+                code = wsidx_main([f"--root={root}", "panel", *args], parser=panel_parser,
+                                  client={}, cli_actions=False)
             except SystemExit:
                 code = 2
                 records.append({"rec": "error", "cmd": "panel", "exit_code": code,

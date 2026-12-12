@@ -1,6 +1,7 @@
 """Repair a few recognizable read-only CLI shapes. Never dispatch a suggestion."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from copy import copy
 from io import StringIO
 import json
 import os
@@ -41,9 +42,31 @@ def _repair(words):
                     "--cases 不接值。若要精确查输入，可改用 --case-value。")
 
 
+def _ask_conflict(parser, words):
+    """Explain a rejected ask without copying argparse's localized error or user values."""
+    for dest, command in (("cmd", "panel"), ("panel_action", "ask")):
+        parser = next((a.choices.get(command) for a in parser._actions if a.dest == dest), None)
+        if parser is None:
+            return
+    # Only the diagnostic copy may parse conflicting flags. Let argparse handle
+    # abbreviations, repeated options, attached values and the -- separator.
+    probe = copy(parser)
+    probe._mutually_exclusive_groups = []
+    parsed = probe.parse_args(words[1:])
+    for group in parser._mutually_exclusive_groups:
+        flags = [a.option_strings[0] for a in group._group_actions if getattr(parsed, a.dest) != a.default]
+        if len(flags) > 1:
+            return "、".join(flags) + " 只能选一项。"
+
+
 def _valid(parser, candidate, words):
     """Check the same static constraints as dispatch. Never inspect a workspace."""
-    parsed = parser.parse_args(candidate)
+    try:
+        parsed = parser.parse_args(candidate)
+    except SystemExit:
+        if words[0] == "ask" and (conflict := _ask_conflict(parser, words)):
+            raise ValueError(conflict) from None
+        raise
     if parsed.cmd == "line":
         from wsidx_core.panels import panel_id, query_path
 
@@ -70,7 +93,9 @@ def _valid(parser, candidate, words):
         before = parser.parse_args(words[:words.index("--cases")])
         if before.cmd == "panel":
             return before.command == "check" and before.query == parsed.query
-        return before.paths == parsed.paths
+        if before.paths == parsed.paths:
+            raise ValueError("若要检查多个文件，请在 check 后连续写出所有路径，再写 --task 和 --cases。")
+        return False
     return True
 
 
@@ -103,8 +128,10 @@ def explain_error(argv, build_parser):
     except SystemExit:
         return
     except ValueError as exc:
-        if words[0] == "ask":
-            print(json.dumps({"reason": reason + str(exc), "executed": False}, ensure_ascii=False), file=sys.stderr)
+        if words[0] in ("ask", "check"):
+            # Path validation may append the raw input after a full-width colon.
+            detail = reason + str(exc).partition("：")[0]
+            print(json.dumps({"reason": detail, "executed": False}, ensure_ascii=False), file=sys.stderr)
         return
     print(json.dumps({"suggestion": candidate, "reason": reason,
                       "executed": False}, ensure_ascii=False), file=sys.stderr)

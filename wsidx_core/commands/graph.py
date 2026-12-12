@@ -12,7 +12,7 @@ from wsidx_core.graph import edge_type_of, representative_edge_key
 from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.report import cover, emit, note
 from wsidx_core.store import IndexView, incoming_edge_reader, index_dir, load_index
-from wsidx_core.commands.common import read_stdin_paths
+from wsidx_core.commands.common import direct_scope_ready, read_stdin_paths
 
 
 def cmd_refs(args):
@@ -63,6 +63,11 @@ def _reference_flags(args):
 
 
 def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=None):
+    if not direct_scope_ready(args, meta):
+        return 2
+    from wsidx_core.panels import indexed_boundaries, within
+
+    mounts = indexed_boundaries(meta) if getattr(args, "_pinned_index", None) is None else ()
     cdiag = {}          # ★ 候选文件的读入统计（判据 `目标21`）
     forms = ["sqlite:edges.to"] if resolve_query is not None else ["edges.idx.json:to"]
     limit = getattr(args, "limit", 0) or 0
@@ -73,7 +78,13 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
         ("with_candidates", "evidence_class", "edge_type", "resolved", "state", "nearest", "max_ambig")
     )
     for q in read_stdin_paths(args):
-        if resolve_query is not None:
+        # A mounted path is not a suffix search in the parent. In particular,
+        # lib/a.py must never resolve to archive/lib/a.py after lib moves out.
+        relative = norm(q)
+        mounted = mounts and (":" in q or ("/" in relative and any(within(relative, m) for m in mounts)))
+        if mounted:
+            rc = {"ambiguous": False, "path": None}
+        elif resolve_query is not None:
             rc = resolve_query(q)
         else:
             rc = resolve_candidates(man, q, exact_path=getattr(args, "_exact_path", False))
@@ -162,7 +173,7 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
                 inb = inb[offset:offset + limit]
         _extra = {"query": q, "resolved": p, "edge_load_mode": edge_mode,
                   "edges_dropped_by_max_ambig": dropped}
-        if not p and "/" in norm(q) and getattr(args, "_pinned_index", None) is None:
+        if mounted:
             from wsidx_core.panel_access import owner_hint
 
             _extra.update(owner_hint(meta.root, q, command="refs", limit=limit,

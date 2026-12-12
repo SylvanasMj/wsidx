@@ -80,3 +80,26 @@ class CaseRoleTests(unittest.TestCase):
         group = query("g")
         self.assertEqual(("matched", 1), (group["state"], group["unresolved"]))
         self.assertNotIn("expected", group["matches"][0])
+
+    def test_left_operand_can_rebind_an_input_before_the_right_hand_call(self):
+        for body in ("assert (want := want.strip()) == label(group, want)",
+                     "assert ((want := want.strip()),)[0] == label(group, choice=want)"):
+            with self.subTest(body=body):
+                for value in (" eel ", "eel"):
+                    result = _lookup(body, value, names="group, want", rows='[("g", " eel ")]')
+                    self.assertEqual(("unresolved", 0, 1, []),
+                                     (result["state"], result["known"], result["unresolved"], result["matches"]))
+                group = _lookup(body, "g", names="group, want", rows='[("g", " eel ")]')
+                self.assertEqual(("matched", 1, 1), (group["state"], group["known"], group["unresolved"]))
+                case, = group["matches"]
+                self.assertEqual({"name": "group", "value": "g"}, case["input"])
+                self.assertNotIn("expected", case)
+
+    def test_later_or_unrelated_rebinding_preserves_direct_inputs(self):
+        for body in ("assert label(group, choice) == (choice := choice.strip())",
+                     "actual = label(group, choice)\n    assert (choice := choice.strip()) == actual",
+                     "assert (want := want.strip()) == label(group, choice)"):
+            with self.subTest(body=body):
+                result = _lookup(body, " FOX ")
+                self.assertEqual(("matched", 1, 0), (result["state"], result["known"], result["unresolved"]))
+                self.assertEqual("not-found", _lookup(body, "FOX")["state"])

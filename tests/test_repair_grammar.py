@@ -31,6 +31,8 @@ class RepairGrammarTests(TestCase):
             (["search", "landing", "--brief"], "--exact"),
             (["check", "lib:test.py", "--to", "lib"], "路由"),
             (["refs", "--", "-box:-"], "文件路径"),
+            (["refs", "../private.py"], "相对路径"),
+            (["refs", "x.py", "--to", "private name"], "面板名"),
             (["search", "x", "--content", "--exact"], "--exact"),
             (["refs", "x.py", "--graph-only"], "--graph-only"),
             (["search", "x", "--full"], "--full"),
@@ -42,6 +44,41 @@ class RepairGrammarTests(TestCase):
                 self.assertNotIn("suggestion", detail)
                 self.assertIn("panel ask", detail["reason"])
                 self.assertIn(missing, detail["reason"])
+                self.assertNotIn("private", detail["reason"])
+
+    def test_missing_panel_reports_conflicting_flags_without_their_values(self):
+        for words, pair in [
+            (["check", "private.py", "--task", "private", "--graph-only"], ("--task", "--graph-only")),
+            (["refs", "private.py", "--all", "--to=private"], ("--all", "--to")),
+            (["search", "private", "--literal", "--exact", "--brief"], ("--literal", "--exact")),
+            (["--full", "context", "private", "--bri"], ("--full", "--brief")),
+        ]:
+            with self.subTest(words=words):
+                detail = self.diagnostic("ask", *words)
+                self.assertEqual(set(detail), {"reason", "executed"})
+                self.assertNotIn("private", detail["reason"])
+                for flag in ("panel ask", *pair):
+                    self.assertIn(flag, detail["reason"])
+
+        for words in (["refs", "x.py", "--", "--to", "--all"], ["refs", "x.py", "--all", "--to"],
+                      ["maintain", "--all", "--to", "lib"]):
+            self.assertEqual({}, self.diagnostic("ask", *words))
+        for words in (["ask", "refs", "x.py", "--to", "lib", "--to", "qa"],
+                      ["ask", "refs", "x.py", "--topic=--all"]):
+            self.assertEqual(["panel", *words], self.diagnostic(*words)["suggestion"])
+
+    def test_top_level_cases_may_be_followed_by_another_path(self):
+        for value in ("private.py", "private", "private name"):
+            with self.subTest(value=value):
+                words = ["check", "a.py", "--task", "paint", "--cases", value]
+                detail = self.diagnostic(*words)
+                self.assertEqual(set(detail), {"reason", "executed"})
+                self.assertNotIn(value, detail["reason"])
+                for term in ("--cases", "--case-value", "多个文件"):
+                    self.assertIn(term, detail["reason"])
+                # Panel check accepts a single path. Its exact-input repair remains unambiguous.
+                self.assertEqual(["panel", "ask", *words[:-2], "--case-value=" + value],
+                                 self.diagnostic("panel", "ask", *words)["suggestion"])
 
     def test_ambiguous_unsafe_or_still_invalid_requests_have_no_suggestion(self):
         check = ["check", "x.py", "--task", "paint", "--cases", "blue"]
@@ -95,9 +132,12 @@ class RepairGrammarTests(TestCase):
         with make_workspace() as tmp, mock.patch("wsidx_core.command_hints.explain_error") as repair:
             root = Path(tmp)
             (root / "x.py").write_text("def test_paint(): pass\n", encoding="utf-8")
+            (root / "y.py").write_text("def paint(): pass\n", encoding="utf-8")
             self.assertEqual(0, run_cli(root, "build")[0])
             for words in [
                 ["check", "--task", "paint", "--cases", "x.py"],
+                ["check", "x.py", "y.py", "--task", "paint", "--cases"],
+                ["check", "x.py", "--task", "paint", "--case-value=y.py"],
                 ["panel", "ask", "check", "--task", "paint", "--cases", "x.py"],
                 ["line", "x.py", "1", "--brief"],
             ]:

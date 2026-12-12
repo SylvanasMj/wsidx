@@ -176,6 +176,10 @@ def lookup_state(result):
     return "unresolved" if result["unresolved"] else "not-found"
 
 
+def _rebound_names(expr):
+    return {node.target.id for node in ast.walk(expr) if isinstance(node, ast.NamedExpr)}
+
+
 def _case_roles(function, task_node):
     """Track direct inputs, unevaluated uses and expectations independently."""
     body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
@@ -225,7 +229,11 @@ def _case_roles(function, task_node):
                                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
     # An assignment expression can change the value before the call or
     # comparison. Do not attach the original cell as evidence for that name.
-    rebound = {node.target.id for node in ast.walk(expr) if isinstance(node, ast.NamedExpr)}
+    rebound = _rebound_names(expr)
+    # Only a call on the right runs after the left operand. An assigned
+    # result on the right refers to a call that ran before the assertion.
+    if isinstance(assertion.test, ast.Compare) and assertion.test.comparators[0] is expr:
+        rebound.update(inputs & _rebound_names(assertion.test.left))
     return inputs - rebound, expressions | rebound, None if expected in rebound else expected, assertion.lineno
 
 

@@ -681,7 +681,7 @@ def _validate_check_options(ap, args):
         ap.error("--test-timeout 必须为正的有限值")
 
 
-def main(argv=None, *, parser=None, client=None):
+def main(argv=None, *, parser=None, client=None, cli_actions=True):
     argv = sys.argv[1:] if argv is None else list(argv)
     # Help and schema expose the full command set. Regular queries can use the
     # original parser without importing or constructing the optional panel.
@@ -708,15 +708,16 @@ def main(argv=None, *, parser=None, client=None):
             explain_error(argv, build_parser)
         raise
     args._presentation = style
+    args._cli_transport = cli_actions
     args._cli_prefix = ()
     if args.root is None:
         args.root = os.getcwd()
-    elif client is None:
+    elif cli_actions:
         # The MCP adapter already binds the server root and uses structured actions.
         from wsidx_core.filesystem_paths import display_path
 
         args._cli_prefix = ("--root", display_path(os.path.abspath(args.root)))
-    if client is None:
+    if cli_actions:
         args._cli_prefix += tuple(f"--disable-module={name}" for name in args.disable_module)
     if not args.cmd:
         (ap if show_help else build_parser()).print_help()

@@ -109,7 +109,7 @@ def owner_hint(root, path, *, command, task=None, cases=False, case_value=None, 
             panel, leaf = tree.owner(query_path(path))
     except (PanelConfigError, PanelRequestError, OSError):
         return {}
-    if panel == tree.top:
+    if panel == tree.top or leaf == "-":
         return {}
     target = f"{panel.id}:{leaf}"
     message = f"当前面板未收录此路径。按登记目录可改查 {target}，尚未核实该面板的索引。"
@@ -125,7 +125,9 @@ def owner_hint(root, path, *, command, task=None, cases=False, case_value=None, 
         argv = ["--root", display_path(owner), *disabled, command]
         if command == "check":
             argv.extend(["--brief", f"--depth={depth}"])
-        argv.extend([*reference_flags, *check_flags(**options), "--", "./" + leaf])
+        # ./ pins the exact spelling and protects option-like names. A bare
+        # -- would turn any filters appended by the caller into target paths.
+        argv.extend([*reference_flags, *check_flags(**options), "./" + leaf])
         message += "为保留查询条件，建议直接查该子面板的索引，范围限该面板。"
     else:
         argv = brief_command(command, target, prefix=prefix, **options)
@@ -142,8 +144,16 @@ def panel_snapshot(root, boundaries, generation=None, *, mount_path=None, requir
             raise ValueError(f"无效的索引元数据：{index}")
     else:
         index, meta = read_generation(root, generation)
-    state = "ready" if indexed_boundaries(meta) == boundaries else "scope-outdated"
-    if state == "ready" and generation is None and require_relations:
+    state = scope_state(root, meta, boundaries, mount_path=mount_path,
+                        check_imports=generation is None and require_relations)
+    return index, meta, state
+
+
+def scope_state(root, meta, boundaries, *, mount_path=None, check_imports=True):
+    """Check the metadata of the selected read view without reopening CURRENT."""
+    if indexed_boundaries(meta) != boundaries:
+        return "scope-outdated"
+    if check_imports:
         profile = meta.get("analysis_profile") or {}
         python = profile.get("modules", {}).get("python-imports", {})
         if python.get("state") == "available":
@@ -160,8 +170,8 @@ def panel_snapshot(root, boundaries, generation=None, *, mount_path=None, requir
                     # Check its actual owner before declaring the generation stale.
                     expected = package_profile(long_path(root), registered_workspace_path(root))
                     if regular != expected.get("python_root_package") or saved != expected.get("python_namespace_package"):
-                        state = "scope-outdated"
-    return index, meta, state
+                        return "scope-outdated"
+    return "ready"
 
 
 def ready_panel(tree, panel, generation=None, *, require_relations=True):
