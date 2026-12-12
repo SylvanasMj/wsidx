@@ -25,20 +25,21 @@ def check_pair(matches):
         return None, next(iter(tests.values()))[0]
 
 
-def suggest_check(query, matches):
+def suggest_check(query, matches, *, prefix=(), local=False):
     """Only use visible paths in a CLI suggestion."""
     if not query or not query.strip() or not (pair := check_pair(matches)):
         return {}
     panel, path = pair[0] or pair[1]
     target = f"{panel}:{path}" if panel is not None else path
-    return {"next_check": brief_command("check", target, panel=panel is not None, task=query)}
+    return {"next_check": brief_command("check", target, panel=panel is not None, task=query,
+                                        prefix=prefix, local=local)}
 
 
 def _pick(row, *keys):
     return {key: row[key] for key in keys if key in row}
 
 
-def check_summary(header, rows, *, task_found=False, directory="."):
+def check_summary(header, rows, *, task_found=False, directory=".", prefix=()):
     """Keep task evidence separate from graph links and weaker assertion leads."""
     scan = header["behavior_test_search"]
     task = scan.get("task")
@@ -76,7 +77,7 @@ def check_summary(header, rows, *, task_found=False, directory="."):
                         path = test["path"] if directory == "." else f"{directory}/{test['path']}"
                         if path.startswith("-"):
                             path = "./" + path
-                        block["next_line"] = ["line", path, str(block["start_line"]),
+                        block["next_line"] = [*prefix, "line", path, str(block["start_line"]),
                                               "--end-line", str(block["end_line"])]
                         result["range_hint"] = "按 next_line 查看当前原文。已知输入可用 --case-value 精确查找。"
                     elif "cases" not in block and "case_lookup" not in test:
@@ -108,7 +109,7 @@ def check_summary(header, rows, *, task_found=False, directory="."):
     return result
 
 
-def brief_panel_checks(statuses, replies, *, task_found):
+def brief_panel_checks(statuses, replies, *, task_found, prefix=()):
     """A related panel with no check records has not had its test bodies scanned."""
     records, anchors = defaultdict(list), defaultdict(list)
     for reply in replies:
@@ -129,7 +130,7 @@ def brief_panel_checks(statuses, replies, *, task_found):
         group = records[panel]
         if group and "behavior_test_search" in group[0]:
             view.update(check_summary(group[0], group[1:], task_found=task_found,
-                                      directory=status.get("path", ".")))
+                                      directory=status.get("path", "."), prefix=prefix))
             # Panel names are routing aliases, not directory names. Project each file once.
             if panel != "." and "task_tests" in view:
                 paths = [test["path"] for test in view["task_tests"]]

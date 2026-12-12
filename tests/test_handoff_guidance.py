@@ -60,7 +60,7 @@ class GuidanceTests(TestCase):
                              ["line", "test path.py", "4", "--end-line", "7"])
             self.assertEqual(self.hint("line", "qa:test_utils.py:9"), ["line", "qa:test_utils.py", "9"])
             self.assertEqual(self.hint("panel", "ask", "--brief", "line", "tests/t.py", "4"),
-                             ["line", "tests/t.py", "4"])
+                             ["line", "tests/t.py", "4", "--brief"])
             self.assertEqual(self.hint("panel", "line", "tests/t.py", "4", "--brief"),
                              ["line", "tests/t.py", "4", "--brief"])
             self.assertEqual(self.hint("panel", "ask", "read", "t.py", "4", "8", "--brief"),

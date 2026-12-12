@@ -48,11 +48,14 @@ def inspect_line(root, path, line, end_line=None):
 def cmd_line(args):
     code, result = inspect_line(args.root, args.path, args.line, args.end_line)
     if fix := result.get("suggestion"):
-        cmd = ["line", fix["path"], str(fix["line"])]
+        cmd = [*args._cli_prefix, "line"]
         if args.end_line is not None:
             cmd.extend(["--end-line", str(args.end_line)])
         if args.brief:
             cmd.append("--brief")
+        if fix["path"].startswith("-"):
+            cmd.append("--")
+        cmd.extend([fix["path"], str(fix["line"])])
         result["suggestion"] = cmd
     if args.brief:
         for definition in result.get("owner", {}).values():

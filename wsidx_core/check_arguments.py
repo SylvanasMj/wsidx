@@ -28,11 +28,13 @@ def check_flags(task=None, *, cases=False, case_value=None, graph_only=False, li
     return flags
 
 
-def brief_command(command, target, *, panel=True, **options):
+def brief_command(command, target, *, panel=True, prefix=(), local=False, **options):
     """Leave space for trailing flags. Protect option-like filenames."""
     flags = ["--brief", *check_flags(**options)]
+    if panel and local:
+        flags.append("--local")
     if target.startswith("-"):
         flags.append("--")
     if panel:
-        return ["panel", "ask", *flags, command, target]
-    return [command, *flags, target]
+        return [*prefix, "panel", "ask", *flags, command, target]
+    return [*prefix, command, *flags, target]

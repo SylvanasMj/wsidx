@@ -310,7 +310,7 @@ class ProjectAssistTests(unittest.TestCase):
             self.call(root, "build")
 
             meta, rows = self.call(root, "context", "--task", "service")
-            self.assertEqual(["focus", "service"], meta["next_queries"]["task_files"])
+            self.assertEqual(["--root", str(root), "focus", "service"], meta["next_queries"]["task_files"])
             self.assertIn(("entry-name", "main.py"), {(row["section"], row["path"]) for row in rows})
             self.assertIn(("test-path", "tests/test_service.py"),
                           {(row["section"], row["path"]) for row in rows})

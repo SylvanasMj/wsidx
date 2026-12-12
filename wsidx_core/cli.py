@@ -664,6 +664,23 @@ def cli_contract():
             "failure_output": "argparse 参数错误写 usage 到 stderr，不产生 JSONL；进程退出码为 2"}
 
 
+def _validate_check_options(ap, args):
+    if args.limit < 0:
+        ap.error("--limit 必须大于或等于 0")
+    if error := case_error(args.task, args.cases, args.case_value):
+        ap.error(error)
+    if args.task is not None and not args.task.strip():
+        ap.error("--task 需要测试关键词")
+    if args.depth < 1:
+        ap.error("--depth 必须大于或等于 1")
+    if args.run == []:
+        ap.error("--run 需要指定验证程序")
+    if args.junit_report and not args.run:
+        ap.error("--junit-report 需要同时提供 --run")
+    if not math.isfinite(args.test_timeout) or args.test_timeout <= 0:
+        ap.error("--test-timeout 必须为正的有限值")
+
+
 def main(argv=None, *, parser=None, client=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     # Help and schema expose the full command set. Regular queries can use the
@@ -681,7 +698,9 @@ def main(argv=None, *, parser=None, client=None):
         if style and show_help and parser is None:
             ap.description = introduction(style)
     try:
-        args = ap.parse_args(argv)
+        # Keep the parser's public default, but distinguish --root=. from an
+        # omitted root without scanning opaque user values for option strings.
+        args = ap.parse_args(argv, namespace=argparse.Namespace(root=None))
     except SystemExit as exc:
         if exc.code == 2 and parser is None:
             from wsidx_core.command_hints import explain_error
@@ -689,10 +708,20 @@ def main(argv=None, *, parser=None, client=None):
             explain_error(argv, build_parser)
         raise
     args._presentation = style
+    args._cli_prefix = ()
+    if args.root is None:
+        args.root = os.getcwd()
+    elif client is None:
+        # The MCP adapter already binds the server root and uses structured actions.
+        from wsidx_core.filesystem_paths import display_path
+
+        args._cli_prefix = ("--root", display_path(os.path.abspath(args.root)))
+    if client is None:
+        args._cli_prefix += tuple(f"--disable-module={name}" for name in args.disable_module)
     if not args.cmd:
         (ap if show_help else build_parser()).print_help()
         return 0
-    if args.cmd in ("context", "check", "find") and args.limit < 0:
+    if args.cmd in ("context", "find") and args.limit < 0:
         ap.error("--limit 必须大于或等于 0")
     if args.cmd == "search":
         if args.exact and (args.content or args.literal or args.field not in (None, "path", "basename")):
@@ -706,18 +735,7 @@ def main(argv=None, *, parser=None, client=None):
         if args.limit < 0:
             ap.error("--limit 必须大于或等于 0")
     if args.cmd == "check":
-        if error := case_error(args.task, args.cases, args.case_value):
-            ap.error(error)
-        if args.task is not None and not args.task.strip():
-            ap.error("--task 需要测试关键词")
-        if args.depth < 1:
-            ap.error("--depth 必须大于或等于 1")
-        if args.run == []:
-            ap.error("--run 需要指定验证程序")
-        if args.junit_report and not args.run:
-            ap.error("--junit-report 需要同时提供 --run")
-        if not math.isfinite(args.test_timeout) or args.test_timeout <= 0:
-            ap.error("--test-timeout 必须为正的有限值")
+        _validate_check_options(ap, args)
     # ★ 2026-09-27 加（P3 判据 ④-d 实测暴露）：**结构化错误信封**
     #   实测：把 registry.json 写成非法 JSON 后，`index list` 以**未捕获异常**退出 1
     #   —— 而本工具的退出码契约只有 0/2/3，**1 是契约外的** ✗✓

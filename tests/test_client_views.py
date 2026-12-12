@@ -68,7 +68,12 @@ class TestClientViews(unittest.TestCase):
         self.assertEqual("tests/test_price.py", rerun["related_panels"][0]["workspace_paths"]["test_price.py"])
         refs = self.cli("refs", "pkg/price.py", "--nearest")
         self.assertEqual(route["target"], refs["panel_hint"]["target"])
-        self.assertEqual("lib", self.cli(*refs["panel_hint"]["command"])["routes"][0]["panel"])
+        hint = refs["panel_hint"]["command"]
+        self.assertIn("--nearest", hint)
+        self.assertEqual(["--root", str(self.root / "pkg"), "refs"], hint[:3])
+        self.assertEqual("price.py", self.cli(*hint)["resolved"])
+        plain = self.cli("refs", "pkg/price.py")["panel_hint"]["command"]
+        self.assertEqual("lib", self.cli(*plain)["routes"][0]["panel"])
         (self.root/"misc").mkdir()
         (self.root/"misc"/"price.py").write_text("pass\n")
         other = self.cli("check", "misc/price.py", "--brief")

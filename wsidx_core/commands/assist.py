@@ -78,6 +78,9 @@ def cmd_context(args):
             task_queries = {"task_files": ["focus", args.task],
                             "task_text": ["search", args.task, "--content"]}
 
+    prefix = args._cli_prefix
+    if prefix:
+        task_queries = {key: [*prefix, *cmd] for key, cmd in task_queries.items()}
     if getattr(args, "brief", False):
         # Keep each kind of orientation clue visible even when tests dominate the tree.
         sections = {}
@@ -110,8 +113,8 @@ def cmd_context(args):
             rows.append(row)
     total = sum(section["known"] for section in sections)
     next_queries = {
-        "reference_lookup": ["refs", "<workspace-relative path>"],
-        "before_or_after_edit": ["check", "<workspace-relative path>"],
+        "reference_lookup": [*prefix, "refs", "<workspace-relative path>"],
+        "before_or_after_edit": [*prefix, "check", "<workspace-relative path>"],
         **task_queries,
     }
     if any(row.get("declared", {}).get("state") == "read" for row in rows):
@@ -217,7 +220,7 @@ def cmd_check(args):
                         "target": target, "message": "面板已包含此目录，索引中另有该相对路径。",
                         "command": brief_command("check", target, task=args.task, cases=args.cases,
                                                  case_value=args.case_value, graph_only=args.graph_only,
-                                                 limit=args.limit),
+                                                 limit=args.limit, prefix=args._cli_prefix, local=args.local),
                     }
             elif (getattr(args, "_pinned_index", None) is None
                     and ((outcome.get("index_state") == "unindexed" and "/" in path)
@@ -227,7 +230,8 @@ def cmd_check(args):
                 outcome.update(owner_hint(root, given if ":" in given else path,
                                           command="check", task=args.task, cases=args.cases,
                                           case_value=args.case_value,
-                                          graph_only=args.graph_only, limit=args.limit, depth=args.depth))
+                                          graph_only=args.graph_only, limit=args.limit, depth=args.depth,
+                                          prefix=args._cli_prefix))
             seeds[path] = outcome
             inputs.append({"rec": "row", "section": "target", "path": path, **outcome})
 
@@ -291,11 +295,11 @@ def cmd_check(args):
     if getattr(args, "brief", False):
         from wsidx_core.check_views import check_summary
 
-        summary = check_summary(header, rows)
+        summary = check_summary(header, rows, prefix=args._cli_prefix)
         if getattr(args, "_presentation", None) == "verify":
             from wsidx_core.presentation import review
 
-            review(args._presentation, [summary])
+            review(args._presentation, [summary], prefix=args._cli_prefix)
         emit({"rec": "meta", "cmd": "check", "format": "brief", "generation": header["generation"],
               **summary})
         return 5 if issue_count else 0

@@ -26,7 +26,8 @@ class ContextTaskBriefTests(unittest.TestCase):
                 brief, = self.call(root, "context", "--brief", "--task", task)
                 task_queries = brief.pop("next_queries")
                 self.assertEqual(
-                    {"task_files": ["focus", task], "task_text": ["search", task, "--content"]},
+                    {"task_files": ["--root", str(root), "focus", task],
+                     "task_text": ["--root", str(root), "search", task, "--content"]},
                     task_queries,
                 )
                 self.assertEqual(baseline, brief)

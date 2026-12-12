@@ -159,22 +159,33 @@ def _topic_matches(label, query):
     return label in query
 
 
-def _routes(tree, args):
+def _route_query(args):
+    """Check the route syntax before consulting the panel registry."""
     query = args.query
     is_path = args.command in PATH_COMMANDS or args.exact
     if args.command == "check" and not query:
         raise PanelRequestError("check 缺少目标。请用 panel ask check 面板名:面板内路径，--task 只指定关键词。")
     if not query and args.command != "context":
         raise PanelRequestError(f"{args.command} 需要查询参数")
+    owner = None
     if is_path:
         if ":" in query:
             if args.to or args.topic is not None or args.all:
                 raise PanelRequestError("面板限定路径请单独用作路由条件")
             name, query = query.split(":", 1)
-            return [(tree.resolve(name), query_path(query))], "qualified-path"
+            owner = panel_id(name)
         query = query_path(query)
         if query == "-":
             raise PanelRequestError("请直接指定文件路径")
+    for name in args.to or ():
+        panel_id(name)
+    return owner, query, is_path
+
+
+def _routes(tree, args):
+    name, query, is_path = _route_query(args)
+    if name is not None:
+        return [(tree.resolve(name), query)], "qualified-path"
     if args.to:
         panels = list(dict.fromkeys(tree.resolve(name) for name in args.to))
         return [(panel, query) for panel in panels], "explicit"
@@ -200,8 +211,10 @@ def _routes(tree, args):
 
 def _read(parser, dispatch, root, index, command, queries, limit, content=False, *,
           exact_field=None, exact_path=False, reference_offset=None, selected_item=False, overview_brief=False,
-          graph_only=False, task=None, cases=False, case_value=None, literal=False, all_terms=False, qualified=None):
-    argv = ["--root", str(root), command, "--limit", str(limit)]
+          graph_only=False, task=None, cases=False, case_value=None, literal=False, all_terms=False, qualified=None,
+          prefix=(), local=False):
+    disabled = [flag for flag in prefix if flag.startswith("--disable-module=")]
+    argv = ["--root", str(root), *disabled, command, "--limit", str(limit)]
     if command == "context":
         if overview_brief:
             argv.append("--brief")
@@ -220,6 +233,12 @@ def _read(parser, dispatch, root, index, command, queries, limit, content=False,
             argv.extend(["--exact", "--field", exact_field])
         argv.extend(["--", *queries])
     parsed = parser.parse_args(argv)
+    # Dispatch runs inside a child. Routed corrections use the caller's root,
+    # while commands local to a context record address that child's own index.
+    parsed._cli_prefix = prefix
+    if command == "context" and (queries[0] or prefix):
+        parsed._cli_prefix = ("--root", display_path(root), *disabled)
+    parsed.local = local
     parsed._pinned_index = index
     parsed._qualified_panel = qualified
     parsed._exact_path = exact_path
@@ -330,7 +349,7 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles,
 
 
 def _check_followup(panel, generation, records, panels, *, task=None, limit=None, graph_only=False, cases=False,
-                    case_value=None):
+                    case_value=None, prefix=()):
     header = records[0]
     if (not generation or header.get("relation_rules") or header.get("artifact_version_ok") is False
             or header.get("stale") or (header.get("stale_probe") or {}).get("state") != "not-detected"):
@@ -343,7 +362,7 @@ def _check_followup(panel, generation, records, panels, *, task=None, limit=None
     message = "本次已查面板的索引未返回直接跨面板候选。"
     plan = {
         "targets": targets, "generation": generation,
-        "command": ["panel", "expand", "--generation", generation, "--", "cross", targets[0]],
+        "command": [*prefix, "panel", "expand", "--generation", generation, "--", "cross", targets[0]],
     }
     incomplete = [status["panel"] for status in panels if status["baseline_integrity"] == "incomplete"]
     if incomplete:
@@ -355,14 +374,15 @@ def _check_followup(panel, generation, records, panels, *, task=None, limit=None
         message += f"本次未扫描 {'、'.join(unscanned)} 的测试正文。"
     if task is not None:
         plan["check_commands"] = [
-            brief_command("check", target, task=task, cases=cases, case_value=case_value, limit=limit)
+            brief_command("check", target, task=task, cases=cases, case_value=case_value, limit=limit, prefix=prefix)
             for target in targets[:3]
         ]
     plan["message"] = message + f"可沿已确认的第一跳 {targets[0]} 继续查。"
     return {"cross_from_first_hops": plan}
 
 
-def _ask(tree, args, parser, dispatch):
+def _ask_options(args):
+    """Validate and normalize ask flags without reading the workspace."""
     if error := case_error(args.task, args.cases, args.case_value):
         raise PanelRequestError(error)
     if args.task is not None and (args.command != "check" or not args.task.strip()):
@@ -392,6 +412,15 @@ def _ask(tree, args, parser, dispatch):
         raise PanelRequestError("search --brief 需要 --exact 或 --content")
     if compact and args.command not in ("search", "refs") and not overview_brief:
         raise PanelRequestError("--compact 适用于 search 或 refs")
+    return overview_brief, check_brief, compact, limit
+
+
+def _ask(tree, args, parser, dispatch):
+    overview_brief, check_brief, compact, limit = _ask_options(args)
+    prefix = args._cli_prefix
+    ask = [*prefix, "panel", "ask"]
+    if args.local:
+        ask.append("--local")
     routes, route_by = _routes(tree, args)
     replies, snapshots, targets = [], [], defaultdict(list)
     profiles = {}
@@ -418,7 +447,8 @@ def _ask(tree, args, parser, dispatch):
                                   overview_brief=overview_brief, graph_only=args.graph_only, task=args.task,
                                   cases=args.cases, case_value=args.case_value,
                                   literal=args.literal, all_terms=args.all_terms,
-                                  qualified=panel if route_by == "qualified-path" else None)
+                                  qualified=panel if route_by == "qualified-path" else None,
+                                  prefix=prefix, local=args.local)
             status["exit_code"] = code
             if args.content and not compact and code == 0:
                 status["content_scanned"] = records[0]["content_scanned"]
@@ -428,11 +458,8 @@ def _ask(tree, args, parser, dispatch):
                 status["state"] = "query-error"
             issues |= code == 5
             if overview_brief and code == 0 and "next_queries" in records[0]:
-                task_files = records[0]["next_queries"]["task_files"]
-                records[0]["next_queries"] = {
-                    "task_files": ["--root", display_path(root), *task_files],
-                    "task_text": ["panel", "ask", f"--to={panel.id}", "--content", "--brief", "--", "search", query],
-                }
+                records[0]["next_queries"]["task_text"] = [
+                    *ask, f"--to={panel.id}", "--content", "--brief", "--", "search", query]
             if args.command in PATH_COMMANDS and not args.local:
                 profiles[panel.id] = meta.get("analysis_profile") or {}
                 for path in _resolved_targets(args.command, records):
@@ -459,7 +486,7 @@ def _ask(tree, args, parser, dispatch):
             if owner in checks and owner in empty_owners:
                 route.update(_check_followup(owner, *checks[owner], empty_owners[owner], task=args.task,
                                              limit=args.limit, graph_only=args.graph_only, cases=args.cases,
-                                             case_value=args.case_value))
+                                             case_value=args.case_value, prefix=prefix))
     summary = {}
     if args.content:
         searched = [status["panel"] for status in snapshots if status.get("exit_code") == 0]
@@ -479,7 +506,7 @@ def _ask(tree, args, parser, dispatch):
         flags = ["--literal"] if args.literal else ["--content"]
         if args.all_terms:
             flags.append("--all-terms")
-        summary["hint"] = ["panel", "ask", *flags, "--brief", selector, *limits, "--", "search", args.query]
+        summary["hint"] = [*ask, *flags, "--brief", selector, *limits, "--", "search", args.query]
         summary["message"] = ("本次正文搜索仅查根面板。用 --all 可继续搜索登记的子面板。"
                               if routes else "未路由到面板，未执行正文搜索。可指定面板重试。")
     if check_brief:
@@ -487,31 +514,31 @@ def _ask(tree, args, parser, dispatch):
 
         task_found = any(r["record"].get("section") in ("behavior-task", "behavior-task-name")
                          for group in (replies, cross) for r in group)
-        local_views = brief_panel_checks(snapshots, replies, task_found=task_found)
-        related_views = brief_panel_checks(related, cross, task_found=task_found)
+        local_views = brief_panel_checks(snapshots, replies, task_found=task_found, prefix=prefix)
+        related_views = brief_panel_checks(related, cross, task_found=task_found, prefix=prefix)
         if getattr(args, "_presentation", None) == "verify":
             from wsidx_core.presentation import review
 
-            review(args._presentation, local_views + related_views)
+            review(args._presentation, local_views + related_views, prefix=prefix)
         emit({"rec": "meta", "format": "brief", "command": "check", "partial": partial, "matched": bool(routes),
               "routes": local_views, "related_panels": related_views,
               **({"route_errors": tree.errors} if tree.errors else {}),
-              **({"hint": ["panel", "list"]} if not routes else {})})
+              **({"hint": [*prefix, "panel", "list"]} if not routes else {})})
         if failures.intersection(("query-error", "unreadable-index", "unreadable-registry")):
             return 4
         return 2 if partial or not routes else (5 if issues else 0)
     if args.content and not partial:
         from wsidx_core.check_views import suggest_check
 
-        summary.update(suggest_check(args.query, ((r["panel"], r["record"]["path"]) for r in replies
-                                                  if "path" in r["record"])))
+        matches = ((r["panel"], r["record"]["path"]) for r in replies if "path" in r["record"])
+        summary.update(suggest_check(args.query, matches, prefix=prefix, local=args.local))
         if getattr(args, "_presentation", None):
             from wsidx_core.presentation import advise
 
             advise(args._presentation, summary, args.query)
     if overview_brief:
         if not routes and args.query and args.topic is None:
-            summary["hint"] = ["panel", "ask", "--brief", "--to=.", f"--limit={limit}", "--", "context", args.query]
+            summary["hint"] = [*ask, "--brief", "--to=.", f"--limit={limit}", "--", "context", args.query]
         summaries = {reply["panel"]: reply["record"] for reply in replies}
         for route in snapshots:
             route.update({k: v for k, v in summaries.get(route["panel"], {}).items() if k not in ("format", "rec")})
@@ -535,7 +562,7 @@ def _ask(tree, args, parser, dispatch):
             if args.command == "refs" and len(brief["routes"]) == 1:
                 route = brief["routes"][0]
                 if route.get("target") and route["references"]:
-                    brief["expand_from_stdin"] = ["panel", "expand", "refs", "-", "--item", "1"]
+                    brief["expand_from_stdin"] = [*prefix, "panel", "expand", "refs", "-", "--item", "1"]
             emit(brief)
             return 0
         summary.update(format="compact", cross_panel=cross_state, expand_views=EXPAND_VIEWS if pinned else [])
@@ -545,7 +572,7 @@ def _ask(tree, args, parser, dispatch):
                            for panel, (state, message) in tree.errors.items()],
           "partial": partial, "matched": bool(routes),
           **summary,
-          **({"hint": ["panel", "list"]} if not routes and "hint" not in summary else {})})
+          **({"hint": [*prefix, "panel", "list"]} if not routes and "hint" not in summary else {})})
     for row in replies + cross:
         emit(row)
     if failures.intersection(("query-error", "unreadable-index", "unreadable-registry")):

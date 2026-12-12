@@ -49,6 +49,19 @@ def _sqlite_reference_resolver(index, exact_path):
     return lookup
 
 
+def _reference_flags(args):
+    """Only forward read-only selection and display options for the same target."""
+    flags = []
+    for name in ("occurrences", "nearest", "resolved", "with_candidates", "heuristic"):
+        if getattr(args, name, False):
+            flags.append("--" + name.replace("_", "-"))
+    for name in ("state", "max_ambig", "evidence_class", "edge_type", "pick"):
+        value = getattr(args, name, None)
+        if value is not None and not (name == "max_ambig" and value == 0):
+            flags.append(f"--{name.replace('_', '-')}={value}")
+    return flags
+
+
 def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=None):
     cdiag = {}          # ★ 候选文件的读入统计（判据 `目标21`）
     forms = ["sqlite:edges.to"] if resolve_query is not None else ["edges.idx.json:to"]
@@ -152,7 +165,8 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
         if not p and "/" in norm(q) and getattr(args, "_pinned_index", None) is None:
             from wsidx_core.panel_access import owner_hint
 
-            _extra.update(owner_hint(meta.root, q, command="refs", limit=limit))
+            _extra.update(owner_hint(meta.root, q, command="refs", limit=limit,
+                                     prefix=args._cli_prefix, reference_flags=_reference_flags(args)))
         if getattr(args, "with_candidates", False):
             # ★★ 判据 D-1：候选文件**读入统计**必须随 meta 给出（畸形行**不再静默**）✗
             _extra["candidates_file_diag"] = {

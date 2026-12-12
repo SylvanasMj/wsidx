@@ -70,7 +70,8 @@ class IncompleteFollowupTests(unittest.TestCase):
                 self.assertEqual((candidate["from"], candidate["verification_state"]), ("test_reader.py", "candidate"))
 
                 [check_command] = plan["check_commands"]
-                self.assertEqual(check_command, ["panel", "ask", "--brief", "--task=RIGHT_PARENTHESIS", "--limit=5",
+                self.assertEqual(check_command, ["--root", str(self.root), "panel", "ask", "--brief",
+                                                 "--task=RIGHT_PARENTHESIS", "--limit=5",
                                                  "check", "lib:reader.py"])
                 self.assertTrue(self.call(*check_command, "--cases")[0]["related_panels"])
                 [followup] = self.call(*check_command)

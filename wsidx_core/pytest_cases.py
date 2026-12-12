@@ -177,7 +177,7 @@ def lookup_state(result):
 
 
 def _case_roles(function, task_node):
-    """Only a direct call identifies inputs. A name opposite it in == identifies an expectation."""
+    """Track direct inputs, unevaluated uses and expectations independently."""
     body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
     if len(body) not in (1, 2) or not isinstance(body[-1], ast.Assert):
         return None
@@ -212,11 +212,21 @@ def _case_roles(function, task_node):
         expr = first.value
     if not isinstance(expr, ast.Call) or (task_node is not None and task_node is not expr):
         return None
-    arguments = [*expr.args, *(kw.value for kw in expr.keywords if kw.arg is not None)]
-    inputs = {arg.id for arg in arguments if isinstance(arg, ast.Name)}
-    if len(inputs) > 1:
-        inputs.discard(expected)
-    return (inputs, expected, assertion.lineno) if inputs else None
+    # Keep the wrapper on **kwargs, just as *args retains its ast.Starred node.
+    arguments = [*expr.args, *(kw.value if kw.arg is not None else kw for kw in expr.keywords)]
+    # A receiver can itself be a table value (want.strip() == want).
+    inputs = set()
+    expressions = {node.id for node in ast.walk(expr.func) if isinstance(node, ast.Name)}
+    for arg in arguments:
+        if isinstance(arg, ast.Name):
+            inputs.add(arg.id)
+        else:
+            expressions.update(node.id for node in ast.walk(arg)
+                               if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
+    # An assignment expression can change the value before the call or
+    # comparison. Do not attach the original cell as evidence for that name.
+    rebound = {node.target.id for node in ast.walk(expr) if isinstance(node, ast.NamedExpr)}
+    return inputs - rebound, expressions | rebound, None if expected in rebound else expected, assertion.lineno
 
 
 def _named_case(row, lines, fields, name, expected, assertion_line):
@@ -258,10 +268,15 @@ def lookup_cases(function, task_node, decorators, pytest_names, lines, value):
         if indirect is not None and not (isinstance(indirect, ast.Constant) and indirect.value is False):
             result.update(unresolved=1, reason="indirect-parameters")
             continue
-        inputs, expected, assertion_line = roles
+        inputs, expressions, expected, assertion_line = roles
         columns = [name for name in names if name in inputs]
+        # Only names in this table matter. A direct hit remains evidence even
+        # when the same or another column is also transformed or unpacked.
+        uncertain = expressions.intersection(names)
+        if uncertain:
+            result.update(unresolved=1, reason="input-expression")
         if not columns:
-            if names != [expected]:
+            if not uncertain and names != [expected]:
                 result.update(unresolved=1, reason="unresolved-roles")
             continue
         if not isinstance(values, (ast.List, ast.Tuple)):

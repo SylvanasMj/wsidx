@@ -28,6 +28,8 @@
 
 也可以调用 `python wsidx.py --root <目标目录> <命令>`。Windows 启动器支持用 `WSIDX_PYTHON` 指定解释器。
 
+从其他目录发起查询时，请显式传 `--root`。生成的 CLI 后续命令会把它换成绝对路径，参数数组可原样交给同一版本的 wsidx。没有指定根的简写命令默认在原目录继续使用。面板简报的 `task_files` 直接查子目录，`task_text` 从总面板指定所属面板。切勿给这些数组统一替换根目录。MCP 的结构化后续请求应交给原工作区的同一服务。
+
 Windows 本地工作区的深目录可以沿用普通的 `--root` 路径写法。若 Windows 拒绝以深目录启动 `check --run`，工具会尝试通过临时目录联接进入同一个项目，核对目录身份后执行原命令。结果中的 `cwd_mode=windows-junction` 表示子进程看到的是短别名。相对路径指向实际项目。卷须支持目录联接，验证程序本身也要支持它使用的路径。
 
 索引位于目标工作区的 `.wsidx/`。已有的单文件版索引可以继续查询。在目标工作区执行 `ensure --rebuild` 可按当前版本更新索引。`check` 的关联文件以现有索引为依据，`--run` 接受外部验证程序及其参数。
@@ -152,7 +154,7 @@ CLI 的 `impact 文件路径 --brief` 返回同一批影响证据，以及各层
 
 知道关键词但不清楚所属面板时，用 `panel ask search set_key --content --brief` 查根面板。先看 `search_scope`，它列出已查询的面板以及尚未查的直接子面板。即使 `partial=false`，范围也可能仅为根面板。按 `hint` 加 `--all` 才会搜索整个登记树。独立的 `search set_key --content --brief` 也能返回行号。`search --all` 仅要求所有关键词同时命中，跨面板要用 `panel ask --all`。
 
-已知路径时，优先用 `panel ask check src/dotenv/main.py --task set_key --brief`。独立 `check` 或 `refs` 的目标不在当前面板索引、但路径落在已登记的子目录时，查看 `panel_hint.command`。该建议按目录推断归属，不证明子面板已收录目标，不执行验证命令，也不会自动重放 `--run`。引用建议给出未筛选的简报。
+已知路径时，优先用 `panel ask check src/dotenv/main.py --task set_key --brief`。独立 `check` 或 `refs` 的目标不在当前面板索引、但路径落在已登记的子目录时，查看 `panel_hint.command`。该建议按目录推断归属，不证明子面板已收录目标，不执行验证命令，也不会自动重放 `--run`。带 `--state` 等筛选的引用查询、指定非默认深度的检查和上限为零的查询，会建议直接在所属子面板运行原类型的查询，以保留这些条件。此时按独立 `refs` 或 `check` 格式读结果。面板路径纠错会保留 `--local`。
 
 选测结果中的 `parameterization` 给出 pytest 参数表的源码范围和可静态识别的条目数。保留原查询，加 `--cases` 展开。每个候选最多四个参数块。最多 12 项、12 行且不超过 640 个 UTF-8 字节的静态短表逐项列出，其余每块抽样最多四项，优先保留首尾空白差异。长表从首尾各 64 项中选取。每项最多六行、240 字符。检查 `truncated` 和 `more_blocks` 了解省略。动态生成、星号展开等情况可见 `unresolved` 或 `partial`。静态条目数不代表 pytest 实际收集数。
 
@@ -171,7 +173,7 @@ wsidx.cmd panel ask check lib:utils.py --task canonicalize_version --case-value=
 MCP 等价调用为 `workspace_workflow(search="tests", path="lib:utils.py", task="canonicalize_version", case_value="100!0.0")`。单根索引的 `check` 也接受相同选项。任务关键词仍限定测试候选。本功能在这些候选的参数表中精确比较字符串输入，保留空格和大小写，允许空字符串，最多 1024 字符。输入以短横线开头时用 `--case-value=-x`。只查字面量位置仍可使用 rg 或 `--literal`。
 
 1. 先看各面板的 `scan.task.case_lookup`。有匹配会优先展示。即使 `state=matched` 也要检查 `truncated` 和 `unresolved`，其他项可能超限或不能静态判断。`not-found` 只说明本次分析边界内未命中。确认 `files_read`、面板范围和本次跳过项后再判断。
-2. 在 `task_tests[].case_lookup.matches` 看源表行号、原文和 `input`。简单的直接调用与等值断言可附带 `expected` 和 `assertion_line`。例如上述测试的参数行是 80，字符串预期为 `100!0`，实际断言在 87。多断言、复杂表达式、间接参数和动态表可能返回 `unresolved`。只识别已有语法树里的静态线索，不运行测试代码。
+2. 在 `task_tests[].case_lookup.matches` 看源表行号、原文和 `input`。简单的直接调用与等值断言可附带 `expected` 和 `assertion_line`。例如上述测试的参数行是 80，字符串预期为 `100!0`，实际断言在 87。一个参数可以同时作输入和预期。`render(prefix, raw.strip())` 能核对直接传入的 `prefix`，同时会将转换过的参数标为未解析。解包、重新赋值、复杂断言和动态表也可能返回 `unresolved`。只识别已有语法树里的静态线索，不运行测试代码。
 3. 每块最多检查前 1024 项，每个测试最多给出 4 条匹配。只请求精确输入且已经找到匹配时，简报用 `omitted_nonmatches` 计数略去的已确认非命中。加 `--cases` 同时查看样例。`--cases` 不带参数。表格有省略时，CLI 的 `next_line` 是参数数组，MCP 的 `next_line` 是可再次传给 `workspace_workflow` 的参数对象。它们指向测试文件。跨面板时 `pytest.nodes` 仍以面板为根，`pytest.workspace_nodes` 以工作区为根。
 
 普通 `line` 查询可加 `--brief` 省略定义跨度。输出里 `role=callee` 标记直接调用方，`via[].arguments` 是有限的直接参数绑定线索。例如 `env = Environment(undefined=StrictUndefined)` 的构造器是 `Environment`。遇到点号导入时，`origin` 表示名称绑定，`imported` 可记录不同的导入路径。约定命名的嵌套测试类和直接继承标准库 `TestCase` 的部分写法能返回候选；`.pyi` 仍可查行，默认不给 pytest 节点。
@@ -179,6 +181,8 @@ MCP 等价调用为 `workspace_workflow(search="tests", path="lib:utils.py", tas
 ### 出错后如何继续
 
 例如 `ask check lib:utils.py` 漏了 `panel`，或把结束行写成 `line tests/test_utils.py 68 84`。可识别的参数错误会在标准错误末尾附一条 JSON 建议，退出码仍为 2。读取 `suggestion` 的参数数组并核对工作区与意图后再发起新请求。已经解析的路径错误可在回包中看到 `panel_hint.command` 或 `suggestion`。不会自动重跑。原命令若请求外部验证，请自行检查，提示不代为拼接执行程序。语法通过也不能保证文件存在。
+
+如果补上 `panel` 后仍有参数冲突，例如 `ask check x.py --content`，诊断只给出 `reason` 和 `executed: false`。没有 `suggestion` 时，请根据原因确认意图后改写命令。
 
 当正文搜索遇到读取问题或只读了前缀时，可通过 `content_by_extension` 核对不同文件后缀的影响。明细最多列三组后缀，其余合并。无后缀只表示文件名特征。全局完整性、未读原因和本次读取范围仍需分别看。
 

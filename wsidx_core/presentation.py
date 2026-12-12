@@ -50,7 +50,7 @@ def next_step(style, *, mcp=False):
         return "照 next_check 选测，--cases 看样例，--case-value=值 查输入。已知行号用顶层 line <路径> <行号>。"
 
 
-def review(style, groups, *, mcp=False):
+def review(style, groups, *, mcp=False, prefix=()):
     if style != "verify":
         return
     for group in groups:
@@ -58,8 +58,8 @@ def review(style, groups, *, mcp=False):
             path = group.get("workspace_paths", {}).get(test["path"], test["path"])
             if path.startswith("-"):
                 path = "./" + path
-            test["review_line"] = _profiles().review_step(path, test["line"], mcp=mcp)
-            return
+            step = _profiles().review_step(path, test["line"], mcp=mcp)
+            test["review_line"] = step if mcp else [*prefix, *step]
 
 
 def advise(style, summary, query=""):

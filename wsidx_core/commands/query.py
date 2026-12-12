@@ -25,7 +25,7 @@ def _next_check(args, text, paths):
         return {}  # The panel router combines visible source and test matches across panels.
     from wsidx_core.check_views import suggest_check
 
-    summary = suggest_check(text, ((None, path) for path in paths))
+    summary = suggest_check(text, ((None, path) for path in paths), prefix=args._cli_prefix)
     if getattr(args, "_presentation", None):
         from wsidx_core.presentation import advise
 
