@@ -4,7 +4,7 @@ import ast
 from collections import defaultdict
 from heapq import nsmallest
 
-from wsidx_core.python_syntax import binding_name, unique_bindings
+from wsidx_core.python_syntax import binding_name
 
 
 _PYTEST_NODE_CAP = 5
@@ -67,16 +67,15 @@ class PytestCandidates:
             self.module = None
             return
 
-        unique = unique_bindings(tree)
+        # Only names in module scope can shadow these classes or the pytest module.
         self.pytest_names = {
             alias.asname or alias.name for stmt in tree.body if isinstance(stmt, ast.Import) for alias in stmt.names
-            if alias.name == "pytest" and unique.get(alias.asname or alias.name) is alias
-            and self.module.get(alias.asname or alias.name) is alias
+            if alias.name == "pytest" and self.module.get(alias.asname or alias.name) is alias
         }
         classes, enabled = {}, {}
         for node in tree.body:
-            if (not isinstance(node, ast.ClassDef) or unique.get(node.name) is not node
-                    or self.module.get(node.name) is not node or node.keywords or not self._known_decorators(node)):
+            if (not isinstance(node, ast.ClassDef) or self.module.get(node.name) is not node
+                    or node.keywords or not self._known_decorators(node)):
                 continue
             base = None
             if node.bases:

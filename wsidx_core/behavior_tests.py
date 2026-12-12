@@ -317,6 +317,9 @@ def _task_windows(source, words, term_count):
 
 
 def _task_match(function, lines, windows, window_lines):
+    index = bisect_left(window_lines, function.lineno)
+    if index == len(window_lines) or window_lines[index] > function.end_lineno:
+        return None
     match = None
     for node in _task_nodes(function):
         stop = min(node.end_lineno + 1, match[0]) if match else node.end_lineno + 1

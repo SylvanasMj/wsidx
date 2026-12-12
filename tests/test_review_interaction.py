@@ -301,6 +301,22 @@ class MaintainerInteraction(unittest.TestCase):
             ],
         }, row["pytest"])
 
+    def test_task_check_skips_unrelated_bodies_and_ignores_their_local_names(self):
+        from wsidx_core import behavior_tests
+
+        source = (
+            b"import pytest\n"
+            b"def test_earlier():\n    TestFees = None\n    pytest = None\n"
+            b"class TestFees:\n"
+            b"    @pytest.mark.slow\n"
+            b"    def test_price(self):\n        check('fee rules')\n"
+            b"def test_later(): pass\n"
+        )
+        with patch.object(behavior_tests, "_task_nodes", wraps=behavior_tests._task_nodes) as visit:
+            row, = behavior_tests._task_evidence(source, {"fee", "rules"}, path="test_fees.py")
+        self.assertEqual(["test_price"], [call.args[0].name for call in visit.call_args_list])
+        self.assertEqual("test_fees.py::TestFees::test_price", row["pytest"]["nodes"][0]["nodeid"])
+
     def test_task_check_does_not_suggest_ambiguous_pytest_nodes(self):
         from wsidx_core.behavior_tests import _task_evidence
 
