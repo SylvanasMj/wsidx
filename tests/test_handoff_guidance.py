@@ -188,3 +188,67 @@ class GuidanceTests(TestCase):
                 hit = exact["records"][0]["related_panels"][0]["task_tests"][0]
                 self.assertEqual(14, hit["case_lookup"]["matches"][0]["line"])
         asyncio.run(exercise())
+
+    @mock.patch.dict(os.environ, WSIDX_ADAPT="verify")
+    def test_later_assertion_is_the_review_location_for_its_exact_input(self):
+        (self.root / "labeler.py").write_text("def tag(x): return x + '!'\n")
+        (self.root / "test_labeler.py").write_text(
+            "import pytest\nfrom labeler import tag\n@pytest.mark.parametrize('value, want', [('a', 'a!')])\n"
+            "def test_label(value, want):\n    assert tag(value) == want\n    assert tag(want) == 'a!!'\n")
+        self.cli("project", "enable")
+        for value, line in (("a", 5), ("a!", 6)):
+            hit, = self.cli("check", "labeler.py", "--brief", "--task=tag", f"--case-value={value}")["task_tests"]
+            self.assertEqual(line, self.cli(*hit["review_line"])["line"])
+
+    def test_mcp_first_hop_and_continuations_stay_on_the_server(self):
+        if not find_spec("mcp"):
+            self.skipTest("optional MCP dependency unavailable")
+        from mcp.client import Client
+        from addons.mcp.wsidx_mcp import build_server
+
+        self.seed()
+        lib, qa = self.root / "src/pkg", self.root / "tests"
+        (lib / "api.py").write_text("from .utils import version\n")
+        (qa / "test_utils.py").write_text(
+            "import pytest\nfrom pkg.api import version\n@pytest.mark.parametrize('x', [\n"
+            + "".join(f"    'x{n}',\n" for n in range(28))
+            + "    '',\n])\ndef test_empty(x):\n    assert version(x) == x\n")
+        for folder in (lib, qa):
+            self.cli("panel", "maintain", root=folder)
+
+        async def exercise():
+            async with Client(build_server(self.root)) as client:
+                async def call(args, tool="workspace_workflow", *, error=False):
+                    result = await client.call_tool(tool, args)
+                    self.assertEqual(error, result.is_error, result)
+                    return json.loads(result.content[0].text)
+
+                first = dict(search="tests", path="lib:utils.py", task="version", cases=True, case_value="", limit=2)
+                route, = (await call(first))["records"][0]["routes"]
+                plan = route["cross_from_first_hops"]
+                self.assertNotIn("command", plan)
+                self.assertNotIn("check_commands", plan)
+                self.assertEqual([dict(first, path="lib:api.py")], plan["next_checks"])
+                expansion = await call(plan["arguments"], plan["tool"])
+                self.assertEqual(route["generation_id"], expansion["generation"])
+                self.assertEqual("qa:test_utils.py", expansion["locations"][0]["target"])
+                head = (await call(plan["next_checks"][0]))["records"][0]
+                self.assertEqual(["qa"], head["case_match_panels"])
+                hit, = head["related_panels"][0]["task_tests"]
+                first_page = await call(hit["parameterization"][0]["next_line"])
+                self.assertIsInstance(first_page["next_line"], int)
+                second_page = await call(first_page["next_request"])
+                self.assertEqual(first_page["excerpt_end_line"] + 1, second_page["line"])
+                self.assertEqual(first_page["end_line"], second_page["excerpt_end_line"])
+                self.assertNotIn("next_request", second_page)
+
+                wrong = await call(dict(first, path="lib:src/pkg/utils.py"), error=True)
+                hint = wrong["records"][0]["routes"][0]["targets"][0]["panel_hint"]
+                self.assertNotIn("command", hint)
+                self.assertEqual(first, hint["next_check"])
+                overview = await call({"panel": "lib", "format": "full"}, "workspace_overview")
+                actions = overview["records"][1]["record"]["next_queries"]
+                self.assertEqual("lib:<panel-relative path>", actions["reference_lookup"]["arguments"]["target"])
+                self.assertEqual("lib:<panel-relative path>", actions["before_or_after_edit"]["arguments"]["path"])
+
+        asyncio.run(exercise())

@@ -191,6 +191,19 @@ def ready_panel(tree, panel, generation=None, *, require_relations=True):
         return dict(status, state="unreadable-index", message=str(exc)), None
     status.update(state=state, generation=meta.get("generation"), built_at=meta.get("built_at"),
                   baseline_integrity=integrity)
+    if generation is not None and state == "scope-outdated":
+        # Maintenance cannot repair a retained generation. Consult CURRENT only
+        # to choose a recovery step, never to substitute its evidence.
+        try:
+            _, _, current = panel_snapshot(tree.directory(panel), boundaries,
+                                           mount_path=panel.path, require_relations=require_relations)
+        except INDEX_ERRORS:
+            status["message"] = "指定代际范围已过期，无法核实当前索引。请先用 panel list 检查状态。"
+            return status, None
+        if current == "ready":
+            status["message"] = "指定代际范围已过期，当前索引范围已更新。请重新运行 panel ask 获取新代际并核对条目编号。"
+            return status, None
+        status["message"] = "当前索引范围尚未更新。请先维护，再重新运行 panel ask 获取新代际。"
     if state in ("unbuilt", "scope-outdated"):
         status["hint"] = ["--root", display_path(tree.directory(panel)), "panel", "maintain"]
     return status, (index, meta) if state == "ready" else None

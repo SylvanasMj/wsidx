@@ -520,7 +520,13 @@ def _ask(tree, args, parser, dispatch):
             from wsidx_core.presentation import review
 
             review(args._presentation, local_views + related_views, prefix=prefix)
+        if args.case_value is not None and related_views:
+            matches = [view["panel"] for view in local_views + related_views
+                       if view.get("scan", {}).get("task", {}).get("case_lookup", {}).get("state") == "matched"]
+            if matches:
+                summary["case_match_panels"] = matches
         emit({"rec": "meta", "format": "brief", "command": "check", "partial": partial, "matched": bool(routes),
+              **summary,
               "routes": local_views, "related_panels": related_views,
               **({"route_errors": tree.errors} if tree.errors else {}),
               **({"hint": [*prefix, "panel", "list"]} if not routes else {})})

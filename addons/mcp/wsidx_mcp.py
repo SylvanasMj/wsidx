@@ -44,6 +44,35 @@ def _request_style(ctx):
     return choose()
 
 
+def _test_actions(panels, *, task, cases, case_value, limit):
+    """Return actions for the bound service. A terminal may be in another project."""
+    options = {"search": "tests", "task": task, "limit": limit}
+    if cases:
+        options["cases"] = True
+    if case_value is not None:
+        options["case_value"] = case_value
+    for panel in panels:
+        if plan := panel.get("cross_from_first_hops"):
+            plan.pop("command", None)
+            plan.pop("check_commands", None)
+            plan["tool"] = "expand_evidence"
+            plan["arguments"] = {"target": plan["targets"][0], "generation": plan["generation"],
+                                 "view": "cross", "format": "brief", "limit": limit}
+            plan["next_checks"] = [dict(options, path=target) for target in plan["targets"][:3]]
+        for item in panel.get("targets", ()):
+            if hint := item.get("panel_hint"):
+                hint.pop("command", None)
+                hint["next_check"] = dict(options, path=hint["target"])
+        if "range_hint" in panel:
+            panel["range_hint"] = "按 next_line 查看当前原文。已知输入可用 case_value 精确查找。"
+            for hit in panel["task_tests"]:
+                path = panel.get("workspace_paths", {}).get(hit["path"], hit["path"])
+                for block in hit.get("parameterization", ()):
+                    if "next_line" in block:
+                        block["next_line"] = {"search": "line", "path": path,
+                                              "line": block["start_line"], "end_line": block["end_line"]}
+
+
 def build_server(root: Path, query_cache=None):
     from mcp import types
     from mcp.server.mcpserver import Context, MCPServer
@@ -140,7 +169,19 @@ def build_server(root: Path, query_cache=None):
         """List panels or see a panel's entries, tests and config. Use "." for root, full for all sections."""
         if panel is None:
             return query("list")
-        return query("ask", "context", f"--to={panel}", f"--limit={limit}", f"--{format}")
+        code, records = run_panel("ask", "context", f"--to={panel}", f"--limit={limit}", f"--{format}")
+        if format == "full":
+            for row in records:
+                record = row.get("record", {})
+                if "next_queries" in record:
+                    target = f"{row['panel']}:<panel-relative path>"
+                    record["next_queries"] = {
+                        "reference_lookup": {"tool": "find_references",
+                                             "arguments": {"target": target, "format": "brief"}},
+                        "before_or_after_edit": {"tool": "workspace_workflow",
+                                                 "arguments": {"search": "tests", "path": target, "task": "<symbol>"}},
+                    }
+        return respond({"exit_code": code, "records": records})
 
     @server.tool(annotations=read_only)
     def find_file(
@@ -190,7 +231,7 @@ def build_server(root: Path, query_cache=None):
         path: text | None = None, via: text | None = None, task: text | None = None, cases: bool = False,
         line: PositiveInt | None = None, end_line: PositiveInt | None = None, case_value: str | None = None,
     ) -> types.CallToolResult:
-        """For a known Python location use search='line', path, line and optional end_line. Find paths or literals. For tests use search='tests', query=source path, task=symbol and case_value for an exact input or cases=true for examples. For impact, via selects a panel-relative first hop. Follow first_hop.follow_up or cross_from_first_hops. Use import_hint with the same generation."""
+        """Use search='line', path, line and optional end_line. Continue with next_request. For tests use search='tests', path, task=symbol and case_value for an exact input or cases=true for examples. Follow cross_from_first_hops.next_checks on this service. For impact, via selects a panel-relative first hop. Follow first_hop.follow_up or cross_from_first_hops. Use import_hint with the same generation."""
         errors = (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)
         try:
             if path is not None and (search == "literal" or (query is not None and query != path)):
@@ -208,6 +249,9 @@ def build_server(root: Path, query_cache=None):
                 from wsidx_core.commands.source import inspect_line
 
                 code, info = await asyncio.to_thread(inspect_line, root, query, line, end_line)
+                if "next_line" in info:
+                    info["next_request"] = {"search": "line", "path": info["path"],
+                                            "line": info["next_line"], "end_line": info["end_line"]}
                 return respond({"exit_code": code, **info})
             if line is not None or end_line is not None:
                 raise ValueError("line 和 end_line 仅适用于 search='line'")
@@ -223,16 +267,8 @@ def build_server(root: Path, query_cache=None):
                 if records:
                     panels = records[0].get("routes", []) + records[0].get("related_panels", [])
                     review(_request_style(ctx), panels, mcp=True)
+                    _test_actions(panels, task=task, cases=cases, case_value=case_value, limit=limit)
                     hints = [p.pop("case_hint", None) for p in panels]
-                    for p in panels:
-                        if "range_hint" in p:
-                            p["range_hint"] = "按 next_line 查看当前原文。已知输入可用 case_value 精确查找。"
-                            for hit in p["task_tests"]:
-                                for block in hit.get("parameterization", ()):
-                                    if argv := block.get("next_line"):
-                                        block["next_line"] = {"search": "line", "path": argv[1],
-                                                              "line": block["start_line"],
-                                                              "end_line": block["end_line"]}
                     if code == 0 and any(hints):
                         result["next_cases"] = {"search": "tests", "query": query, "task": task,
                                                 "cases": True, "limit": limit}

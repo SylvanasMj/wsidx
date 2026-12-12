@@ -31,6 +31,9 @@ class ReplayGuardTests(TestCase):
                 self.query(*top, "panel", "register", "box", "lib")
                 for prefix in (top, child):
                     self.query(*prefix, "project", "enable", "--storage", storage)
+                ask = (*top, "panel", "ask", "refs", "box:paint.py", "--brief")
+                old = self.query(*ask)[0]["routes"][0]["generation_id"]
+                expand = (*top, "panel", "expand", "refs", "box:paint.py", "--generation")
                 for path in ("lib/paint.py", "box:paint.py", "./lib/paint.py"):
                     header, = self.query(*top, "refs", path, "--nearest")
                     self.assertIsNone(header["resolved"])
@@ -43,6 +46,8 @@ class ReplayGuardTests(TestCase):
                                    "--task=color")[0]["targets"][0]["panel_hint"]["command"]
                 self.assertEqual(1, len(self.query(*check, "--cases")[0]["targets"]))
                 self.query(*child, "panel", "register", "qa", "qa")
+                stale = self.query(*expand, old, code=2)[0]["routes"][0]
+                self.assertEqual([*child, "panel", "maintain"], stale["hint"])
                 with mock.patch("wsidx_core.validation.run_validation") as execute:
                     for command in (refs, check, [*check, "--run", "ignored"]):
                         error, = self.query(*command, code=2)
@@ -50,6 +55,15 @@ class ReplayGuardTests(TestCase):
                         self.assertEqual([*child, "panel", "maintain"], error["hint"])
                     execute.assert_not_called()
                 self.query(*error["hint"])
+                refused, = self.query(*expand, old, code=2)
+                route = refused["routes"][0]
+                self.assertEqual(old, route["generation_id"])
+                self.assertEqual("scope-outdated" if storage == "jsonl" else "generation-unavailable", route["state"])
+                self.assertNotIn("hint", route)
+                self.assertIn("panel ask", route["message"])
+                current = self.query(*ask)[0]["routes"][0]["generation_id"]
+                self.assertNotEqual(current, old)
+                self.assertFalse(self.query(*expand, current)[0]["partial"])
                 self.assertEqual(0, self.query(*refs)[0]["hits"])
                 self.assertEqual(0, self.query(*check)[0]["scan"]["files_read"])
 

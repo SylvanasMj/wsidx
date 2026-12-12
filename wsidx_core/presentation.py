@@ -58,7 +58,10 @@ def review(style, groups, *, mcp=False, prefix=()):
             path = group.get("workspace_paths", {}).get(test["path"], test["path"])
             if path.startswith("-"):
                 path = "./" + path
-            step = _profiles().review_step(path, test["line"], mcp=mcp)
+            # A later assertion may use the first assertion's expected value as input.
+            matches = test.get("case_lookup", {}).get("matches")
+            line = matches[0]["assertion_line"] if matches else test["line"]
+            step = _profiles().review_step(path, line, mcp=mcp)
             test["review_line"] = step if mcp else [*prefix, *step]
 
 

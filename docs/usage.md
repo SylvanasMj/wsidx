@@ -99,7 +99,16 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 
 源码和测试分在两个面板时，测试可能导入包入口，再由入口导出要改的模块。运行 `panel ask check` 后，如果直接跨面板候选为零，可在首条记录的 `routes[].cross_from_first_hops` 查看本页已有证据的第一跳。例如查 Click 的 `src:formatting.py` 时，可沿 `src:__init__.py` 继续。在同一总面板执行提示里的 `command` 参数，才会读取这一步的跨面板候选。打开候选的来源行和测试断言，可以进一步判断该跑哪一项。
 
-若相关面板覆盖不完整，`incomplete_panels` 提示可能漏掉的范围，`unscanned_test_panels` 标出本次未扫描测试正文的面板。当前面板已确认的第一跳仍可追查。指定任务词时，`check_commands` 给出前三个第一跳的选测参数。它们会按调用时的工作区重新检查。需要固定原代际展开时用 `command`。
+若相关面板覆盖不完整，`incomplete_panels` 提示可能漏掉的范围，`unscanned_test_panels` 标出本次未扫描测试正文的面板。当前面板已确认的第一跳仍可追查。
+
+| 入口 | 在第一跳继续选测 | 展开指定代际的跨面板证据 |
+|---|---|---|
+| CLI 的 `panel ask check` | `check_commands` 中的参数数组 | `command` 参数数组 |
+| MCP 的 `workspace_workflow(search="tests")` | 将 `next_checks` 中的一个参数对象送回同一服务的 `workspace_workflow` | 用 `tool` 和 `arguments` 调用同一服务的 `expand_evidence` |
+
+以上字段位于 `cross_from_first_hops`。继续选测时使用当前索引，最多提供三个第一跳。MCP 旧版在此处返回的 CLI 数组已移除，客户端请改读表中对应字段。路径纠正用 `panel_hint.next_check`。完整总览的 `next_queries` 是带面板名的工具模板，替换占位符后使用。终端当前目录可能属于另一个项目。
+
+跨面板精确输入命中时先看 `case_match_panels`，它只列出本次查到匹配的面板。单个面板的 `not-found` 不能代表整个工作区。核对原文时请保留面板、路径和行号。
 
 查 Python 动态导入时，工具会核对调用处的名字绑定。先用 `load("fee_rules")` 导入、后把 `load` 改成预览函数，两处调用可区分。分支、延迟执行或运行时替换都可能使绑定无法静态确认，遇到零引用仍应核对源码。
 
@@ -107,7 +116,9 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 
 Python 项目常把源码放在 `src/` 下。可将 `src/` 整层登记为子面板，也可直接登记 `src/flask/` 这样的包目录。测试若在独立面板，登记它对库面板的依赖后，从库文件按代际展开 `cross` 可查看测试中的候选导入及来源行。
 
-没有外层 `__init__.py` 的命名空间包使用已登记的目录层级判断常规项目根或 `src/` 下的包名。仅把一个孤立目录交给索引时，运行环境的包名前缀可能无法推知。自定义 `PYTHONPATH`、多个发行包共享同一命名空间时，仍要核对实际启动环境。面板报告 `scope-outdated` 时，先按提示维护所属面板，再用新代际查关系。
+没有外层 `__init__.py` 的命名空间包使用已登记的目录层级判断常规项目根或 `src/` 下的包名。仅把一个孤立目录交给索引时，运行环境的包名前缀可能无法推知。自定义 `PYTHONPATH`、多个发行包共享同一命名空间时，仍要核对实际启动环境。
+
+遇到 `scope-outdated` 时先看当前索引是否也过期。当前范围已更新，旧编号仍指向原来的范围，请重新查询并核对新条目。反复维护不会改变旧条目。若面板重新挂载，带面板 ID 的查询跟随当前登记，带绝对根的独立命令始终指向指定目录。
 
 `panel maintain` 只检查当前面板，按需增量发布。加 `--interval 300` 可在前台每隔五分钟检查一次，按 Ctrl+C 结束。总面板查询时读取各子面板已经发布的代际。`panel list` 显示范围、代际和可用状态。查询中的 `partial` 提醒调用方查看未完成的路由，`row.panel` 标明每条结果的来源。
 
@@ -177,6 +188,10 @@ MCP 等价调用为 `workspace_workflow(search="tests", path="lib:utils.py", tas
 1. 先看各面板的 `scan.task.case_lookup`。有匹配会优先展示。即使 `state=matched` 也要检查 `truncated` 和 `unresolved`，其他项可能超限或不能静态判断。`not-found` 只说明本次分析边界内未命中。确认 `files_read`、面板范围和本次跳过项后再判断。
 2. 在 `task_tests[].case_lookup.matches` 看源表行号、原文和 `input`。简单的直接调用与等值断言可附带 `expected` 和 `assertion_line`。例如上述测试的参数行是 80，字符串预期为 `100!0`，实际断言在 87。一个参数可以同时作输入和预期。`render(prefix, raw.strip())` 能核对直接传入的 `prefix`，同时会将转换过的参数标为未解析。解包、重新赋值、复杂断言和动态表也可能返回 `unresolved`。只识别已有语法树里的静态线索，不运行测试代码。
 3. 每块最多检查前 1024 项，每个测试最多给出 4 条匹配。只请求精确输入且已经找到匹配时，简报用 `omitted_nonmatches` 计数略去的已确认非命中。加 `--cases` 同时查看样例。`--cases` 不带参数。表格有省略时，CLI 的 `next_line` 是参数数组，MCP 的 `next_line` 是可再次传给 `workspace_workflow` 的参数对象。它们指向测试文件。跨面板时 `pytest.nodes` 仍以面板为根，`pytest.workspace_nodes` 以工作区为根。
+
+若一个测试只有两条直接等值断言、调用同一简单函数且任务词就是函数名，可分别识别每条断言中直接传入的参数。第一条的预期值也可能是第二条的输入。`assertion_line` 指向使用该参数的断言，`verify` 按首个命中提供复核入口。涉及转换、重绑或无法确定归属时，请查看源码。
+
+MCP 查看长表时，先把参数表的 `next_line` 送给 `workspace_workflow`。读取原文后，`next_line` 是下一页的起始行号。需要继续时直接提交 `next_request`，它会保留文件路径和原始结束行。原文是实时读取的。
 
 普通 `line` 查询可加 `--brief` 省略定义跨度。输出里 `role=callee` 标记直接调用方，`via[].arguments` 是有限的直接参数绑定线索。例如 `env = Environment(undefined=StrictUndefined)` 的构造器是 `Environment`。遇到点号导入时，`origin` 表示名称绑定，`imported` 可记录不同的导入路径。约定命名的嵌套测试类和直接继承标准库 `TestCase` 的部分写法能返回候选；`.pyi` 仍可查行，默认不给 pytest 节点。
 

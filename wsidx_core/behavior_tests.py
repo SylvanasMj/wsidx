@@ -467,7 +467,7 @@ def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_lim
                 row["pytest"] = pytest.for_definition(owner, function)
                 if not row["pytest"]["known"]:
                     decorators = []
-            lookup = lookup_cases(function, node if match else None, decorators, names, lines, case_value)
+            lookup = lookup_cases(function, node if match else None, decorators, names, lines, case_value, terms=terms)
             row["case_lookup"] = lookup
             if lookup["known"]:
                 candidates = exact if match else name_exact

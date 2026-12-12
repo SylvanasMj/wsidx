@@ -180,7 +180,42 @@ def _rebound_names(expr):
     return {node.target.id for node in ast.walk(expr) if isinstance(node, ast.NamedExpr)}
 
 
-def _case_roles(function, task_node):
+def _operands(expr, assigned=None):
+    """Orient a simple equality around its call or previously assigned result."""
+    if not isinstance(expr, ast.Compare):
+        return expr, None
+    if len(expr.ops) != 1 or not isinstance(expr.ops[0], ast.Eq):
+        return None, None
+    left, right = expr.left, expr.comparators[0]
+    if isinstance(right, ast.Call) and isinstance(left, ast.Call):
+        return None, None
+    if isinstance(right, ast.Call) or (isinstance(right, ast.Name) and right.id == assigned):
+        return right, left
+    return left, right
+
+
+def _paired_inputs(body, task_node, terms):
+    """Two plain equalities may reuse a previous expectation as a later input."""
+    if (not isinstance(task_node, ast.Call) or not isinstance(task_node.func, ast.Name)
+            or terms != {task_node.func.id}):
+        return None
+    inputs = {}
+    for assertion in body:
+        call, other = _operands(assertion.test)
+        if (not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name)
+                or call.func.id != task_node.func.id or not isinstance(other, (ast.Name, ast.Constant))
+                or any(kw.arg is None for kw in call.keywords)):
+            return None
+        expected = other.id if isinstance(other, ast.Name) else None
+        for arg in (*call.args, *(kw.value for kw in call.keywords)):
+            if isinstance(arg, ast.Name):
+                inputs.setdefault(arg.id, (expected, assertion.lineno))
+            elif not isinstance(arg, ast.Constant):
+                return None
+    return inputs, {task_node.func.id}, None
+
+
+def _case_roles(function, task_node, terms):
     """Track direct inputs, unevaluated uses and expectations independently."""
     body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
     if len(body) not in (1, 2) or not isinstance(body[-1], ast.Assert):
@@ -189,6 +224,8 @@ def _case_roles(function, task_node):
     assigned = None
     if len(body) == 2:
         first = body[0]
+        if isinstance(first, ast.Assert):
+            return _paired_inputs(body, task_node, terms)
         if isinstance(first, ast.Assign) and len(first.targets) == 1:
             target = first.targets[0]
         elif isinstance(first, ast.AnnAssign):
@@ -198,18 +235,8 @@ def _case_roles(function, task_node):
         if not isinstance(target, ast.Name):
             return None
         assigned = target.id
-    expr = assertion.test
-    expected = None
-    if isinstance(expr, ast.Compare):
-        if len(expr.ops) != 1 or not isinstance(expr.ops[0], ast.Eq):
-            return None
-        expr, other = expr.left, expr.comparators[0]
-        if isinstance(other, ast.Call) and isinstance(expr, ast.Call):
-            return None
-        if isinstance(other, ast.Call) or (isinstance(other, ast.Name) and other.id == assigned):
-            expr, other = other, expr
-        if isinstance(other, ast.Name):
-            expected = other.id
+    expr, other = _operands(assertion.test, assigned)
+    expected = other.id if isinstance(other, ast.Name) else None
     if assigned:
         if not isinstance(expr, ast.Name) or expr.id != assigned or expected == expr.id:
             return None
@@ -234,7 +261,9 @@ def _case_roles(function, task_node):
     # result on the right refers to a call that ran before the assertion.
     if isinstance(assertion.test, ast.Compare) and assertion.test.comparators[0] is expr:
         rebound.update(inputs & _rebound_names(assertion.test.left))
-    return inputs - rebound, expressions | rebound, None if expected in rebound else expected, assertion.lineno
+    if expected in rebound:
+        expected = None
+    return dict.fromkeys(inputs - rebound, (expected, assertion.lineno)), expressions | rebound, expected
 
 
 def _named_case(row, lines, fields, name, expected, assertion_line):
@@ -249,10 +278,10 @@ def _named_case(row, lines, fields, name, expected, assertion_line):
     return result
 
 
-def lookup_cases(function, task_node, decorators, pytest_names, lines, value):
+def lookup_cases(function, task_node, decorators, pytest_names, lines, value, *, terms=None):
     """Search literal inputs independently of the samples selected for --cases."""
     result = {"known": 0, "matches": [], "unresolved": 0, "truncated": len(decorators) > _BLOCK_LIMIT}
-    roles = _case_roles(function, task_node) if decorators else None
+    roles = _case_roles(function, task_node, terms) if decorators else None
     if not decorators and any(isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
                               and d.func.attr == "parametrize" for d in function.decorator_list):
         result.update(unresolved=1, reason="unresolved-decorator")
@@ -276,7 +305,7 @@ def lookup_cases(function, task_node, decorators, pytest_names, lines, value):
         if indirect is not None and not (isinstance(indirect, ast.Constant) and indirect.value is False):
             result.update(unresolved=1, reason="indirect-parameters")
             continue
-        inputs, expressions, expected, assertion_line = roles
+        inputs, expressions, expected = roles
         columns = [name for name in names if name in inputs]
         # Only names in this table matter. A direct hit remains evidence even
         # when the same or another column is also transformed or unpacked.
@@ -307,7 +336,7 @@ def lookup_cases(function, task_node, decorators, pytest_names, lines, value):
                 continue
             result["known"] += 1
             if len(result["matches"]) < _SAMPLE_LIMIT:
-                case = _named_case(row, lines, fields, column, expected, assertion_line)
+                case = _named_case(row, lines, fields, column, *inputs[column])
                 result["matches"].append(case)
                 result["truncated"] |= bool(case.get("truncated"))
             else:

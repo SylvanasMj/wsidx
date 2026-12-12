@@ -13,6 +13,32 @@ def _lookup(body, value, *, names="group, choice, want", rows='[("q:", " FOX ", 
 
 
 class CaseRoleTests(unittest.TestCase):
+    def test_two_direct_assertions_keep_input_evidence_local_to_its_call(self):
+        body = ('assert label(group, choice) == want\n'
+                '    assert "again:q:fox" == label("again:", choice=want)')
+        first, = _lookup(body, " FOX ")["matches"]
+        self.assertEqual((4, "choice", "q:fox"),
+                         (first["assertion_line"], first["input"]["name"], first["expected"]["value"]))
+        second, = _lookup(body, "q:fox")["matches"]
+        self.assertEqual((5, "want"), (second["assertion_line"], second["input"]["name"]))
+        self.assertNotIn("expected", second)
+        self.assertEqual("not-found", _lookup(body, "absent")["state"])
+
+    def test_two_assertions_do_not_borrow_arguments_or_ignore_rebinding(self):
+        for second in ('other("again:", want)', 'label("again:", want.strip())',
+                       'label("again:", (want := "new"))'):
+            with self.subTest(second=second):
+                body = f'assert label(group, choice) == want\n    assert {second} == "again:q:fox"'
+                self.assertEqual("unresolved", _lookup(body, "q:fox")["state"])
+        body = 'assert label(group, choice) == (want := "new")\n    assert label(group, want) == "new"'
+        self.assertEqual("unresolved", _lookup(body, "q:fox")["state"])
+        source = (b"import pytest\n@pytest.mark.parametrize('raw, want', [('input','output')])\n"
+                  b"def test_text(raw, want):\n    assert label(raw) == want\n    assert label(want) == 'done'\n")
+        for terms in ({"raw"}, {"label", "raw"}, {"text"}):
+            with self.subTest(terms=terms):
+                hit, = _task_evidence(source, terms, path="test_text.py", case_value="output")
+                self.assertEqual("unresolved", hit["case_lookup"]["state"])
+
     def test_direct_argument_can_also_be_the_expected_value(self):
         for body in ("assert label(group, want) == want", "assert want == label(group, choice=want)",
                      "actual = label(group, want)\n    assert actual == want",
