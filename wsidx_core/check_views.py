@@ -29,8 +29,13 @@ def suggest_check(query, matches):
     if not query or not query.strip() or not (pair := check_pair(matches)):
         return {}
     panel, path = pair[0] or pair[1]
-    argv = (["panel", "ask", "--brief", f"--task={query}", "--", "check", f"{panel}:{path}"]
-            if panel is not None else ["check", "--brief", f"--task={query}", "--", path])
+    # Keep trailing options usable (people append --cases to the suggestion).
+    target = f"{panel}:{path}" if panel is not None else path
+    flags = ["--brief", f"--task={query}"]
+    if target.startswith("-"):
+        flags.append("--")
+    argv = (["panel", "ask", *flags, "check", target] if panel is not None
+            else ["check", *flags, target])
     return {"next_check": argv}
 
 

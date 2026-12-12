@@ -48,8 +48,8 @@ def advise(style, summary):
     if summary.get("next_check"):
         if style == "evidence":
             argv = summary["next_check"]
-            argv.insert(argv.index("--"), "--cases")
+            argv.insert(argv.index("--brief") + 1, "--cases")
         else:
-            summary["next_step"] = "照 next_check 查测试函数。需要参数化样例可在 --task 旁加 --cases。"
+            summary["next_step"] = "照 next_check 选测，参数样例加 --cases。已有行号用 line <工作区路径> <行号> 查归属和导入。"
     elif style == "guided" and summary.get("hint") and "--all" in summary["hint"]:
         summary["next_step"] = "需要源码或测试时，先照 hint 扩大搜索范围，再判断有没有命中。"

@@ -89,6 +89,8 @@ class TestClientViews(unittest.TestCase):
         self.assertEqual(normal["routes"], evidence["routes"])
         small = self.cli(*normal["next_check"])["related_panels"][0]
         more = self.cli(*evidence["next_check"])["related_panels"][0]
+        appended = self.cli(*guided["next_check"], "--cases")["related_panels"][0]
+        self.assertEqual(more["task_tests"], appended["task_tests"])
         self.assertEqual(small["scan"], more["scan"])
         self.assertIn("case_hint", small)
         self.assertNotIn("cases", small["task_tests"][0]["parameterization"][0])

@@ -158,7 +158,7 @@ CLI 的 `impact 文件路径 --brief` 返回同一批影响证据，以及各层
 
 已有断言行号时，可用 `line tests/test_utils.py 132` 或已登记的面板路径，例如 `line qa:test_utils.py 132`。MCP 对应 `workspace_workflow(search="line", path="tests/test_utils.py", line=132)`。只读当前工作区内可见、直接指定的 Python 文件（最多 1 MiB），不需要索引。需要一段原文时加 `--end-line` 或 `end_line`，每页最多 24 行、4096 字符，按 `next_line` 继续。超长单行另有截断标记。文件变化后，当前行可能已经偏离旧简报。核对旧代保存的片段请用证据展开。
 
-`owner` 给出类和函数的位置，`bindings` 给出可静态追溯的局部定义、赋值或导入。分支、动态替换和复杂赋值仍需核对。测试节点仅供选择，查询不会导入业务模块或启动 pytest。需要确认能否执行时，在项目环境另行收集和运行。
+行查询的 `owner` 给出类和函数的位置，`bindings` 给出可静态追溯的局部定义、赋值或导入。选测简报只给相关名称的线索，用 `class_line`、`function_line` 标出所属定义。分支、动态替换和复杂赋值仍需核对。测试节点仅供选择，查询不会导入业务模块或启动 pytest。需要确认能否执行时，在项目环境另行收集和运行。
 
 ### 可选的只读 MCP 插件
 

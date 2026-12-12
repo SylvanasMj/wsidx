@@ -244,7 +244,7 @@ def build_server(root: Path, query_cache=None):
                 if style == "evidence":
                     next_test["cases"] = True
                 elif style == "guided":
-                    payload["next_step"] = "按 next_check 查候选测试。核对具体输入时可再按 next_cases 展开。"
+                    payload["next_step"] = "按 next_check 选测，next_cases 看样例。已有行号用 search='line' 加 path 和 line 查归属和导入。"
                 payload["next_check"] = next_test
                 payload["next_check_basis"] = hint
             if first["truncated"]:

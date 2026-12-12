@@ -64,6 +64,8 @@ class TestLineHandoff(unittest.TestCase):
         self.assertEqual("lib:tax.py", suggest_check("tax", rows)["next_check"][-1])
         rows.append(("other", "tax.py"))
         self.assertEqual("qa:test_tax.py", suggest_check("tax", rows)["next_check"][-1])
+        self.assertEqual(["--", "-tax.py"], suggest_check("tax", [(None, "-tax.py"),
+                         (None, "test_-tax.py")])["next_check"][-2:])
 
     def test_find_scope_and_explicit_guide_switch(self):
         for folder in (self.qa, self.root):
@@ -82,5 +84,5 @@ class TestLineHandoff(unittest.TestCase):
             plain = self.cli(*args)
         self.assertEqual(guided["routes"], plain["routes"])
         self.assertEqual("tests", next(r["path"] for r in plain["routes"] if r["panel"] == "qa"))
-        self.assertIn("next_step", guided)
+        self.assertIn("line <", guided["next_step"])
         self.assertNotIn("next_step", plain)
