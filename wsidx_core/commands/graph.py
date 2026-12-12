@@ -120,6 +120,8 @@ def _emit_refs(args, man, meta, read_target, *, resolve_query=None, read_page=No
             useh = bool(getattr(args, "heuristic", False))
             def _res(e):
                 r = e.get("resolution")
+                if r == "binding-unknown":
+                    return False
                 if r != "ambiguous":
                     return True
                 return bool(useh and e.get("tie_break") == "indegree-prior")

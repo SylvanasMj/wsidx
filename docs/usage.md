@@ -38,11 +38,17 @@ Windows 本地工作区的深目录可以沿用普通的 `--root` 路径写法�
 
 首次接手可用 `panel ask context --to .`。省略任务词时默认列出入口、测试和配置，每类最多三条并给出总数。加 `--full` 查看完整目录和声明，覆盖与时效可按代际展开 `audit`。精确查询时，裸文件名查各面板，带目录的路径按归属路由，`--to` 可限定范围。
 
+有任务词时，用 `context --brief --task 'getlist type'`，或从总面板用 `panel ask context 'getlist type' --brief --to .`。总览仍展示项目入口，`next_queries.task_files` 和 `task_text` 分别给出查找相关文件和搜索正文的参数。手动选择下一步后才会执行。指定子面板时，后续参数保留该面板的范围。
+
 `check` 读取 Python 测试的完整断言，列出测试路径和断言行。多行写法同时标出命中字面量所在行。若断言直接或经同文件顶层辅助函数的返回值调用 Python 子进程，且命令中写出的脚本或 `-m` 模块在目标或已知静态导入者中，结果带有启动行和入口路径。命中断言的索引关联测试也优先显示。仅共享带连字符字面量的断言标为 `shared-literal-only`；有更强线索时列在 `behavior-literal`，否则供首轮排查。所有线索均为候选，变量拼成的命令、外部辅助函数和实际执行分支仍需核对。
 
 这项检查最多读取 64 份索引内测试、合计 1 MiB，单文件上限 128 KiB。读取量、略过数及命中数见 `behavior_test_search`。只按索引关系选测用 `--graph-only`。
 
 知道要检查的业务行为时，可以运行 `panel ask check '.:src/jinja2/filters.py' --task 'groupby case_sensitive'`。直接使用 `check` 也支持 `--task`。它在同一读取预算内查找模块顶层或类中直接定义的 Python `test_*` 函数，要求同一个调用或字符串的同一源码行出现所有完整词，区分大小写，保留下划线。每个函数最多给一条 `behavior-task` 候选。候选数量、解析跳过数和本次返回数见 `behavior_test_search.task`，`--limit` 单独限制这组候选。跨行写法、辅助函数和未扫描的文件可能漏掉。命中只说明词语出现，仍须检查真实输入和断言，尤其是省略参数时的默认行为。`--task` 与 `--graph-only` 互斥。
+
+`function` 和 `function_line` 指向定义，`line` 指向命中行。`pytest.nodes` 按默认命名习惯给出可能执行该定义的测试入口，支持同文件内简单的单继承，每个定义最多展示 5 个入口。基类里的一个方法可能对应多个子类。跨文件继承、自定义收集规则等情况可能没有建议。wsidx 不导入测试，入口标记为 `unverified`。在信任的项目中，可从对应面板目录运行 `python -m pytest --collect-only -q "<nodeid>"` 确认入口，收集过程会加载项目代码和插件。
+
+遇到 `from pkg import http`，请分开看包入口与子模块的引用。若 `pkg/__init__.py` 只含无操作语句或文档字符串，可直接识别现存子模块。若包含其他简单绑定且未见同名定义，现存的 `pkg/http.py` 会列为 `python-submodule-candidate`，标明 `binding-unknown`。它不参与已确认的导入链，可用 `refs --state verified` 排除。包明确绑定同名属性或初始化逻辑过于复杂时，工具会保守跳过推断。已有 Python 导入索引需按下述升级步骤刷新。
 
 当测试先把子进程结果赋给本地变量，再用该变量做断言时，`assignment` 给出被断言变量的名称与赋值行，`launch` 给出启动行及入口。分析沿同一函数内可追踪的顺序赋值进行，支持 `.stdout`、`.strip()` 等常见取值。变量被改写、跨控制流或经过无法判断的调用时，需按返回的其余证据选测。
 

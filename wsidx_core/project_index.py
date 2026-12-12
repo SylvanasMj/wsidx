@@ -85,7 +85,9 @@ class ProjectTracking:
 
         def initializer(path):
             observed.add(("initializer", path))
-            return check_initializer(path)
+            bindings = check_initializer(path)
+            # Track the requested name as well as changes between passive/active/opaque.
+            return Lookup(bindings, f"initializer:{path}", observed) if isinstance(bindings, list) else bindings
 
         return (Lookup(names, "filename", observed), Lookup(numbers, "knumber", observed),
                 Lookup(paths, "path", observed), initializer)
@@ -107,7 +109,7 @@ class ProjectTracking:
             else:
                 raw = self.observation(relative, record, "package-initializer").raw
                 text = decode_text(raw)
-            self.initializers[relative] = analyzer.passive_initializer(text)
+            self.initializers[relative] = analyzer.initializer_bindings(text)
         return self.initializers[relative]
 
     def read(self, relative, absolute, record, modules):
@@ -366,11 +368,14 @@ def _affected_sources(tracking, rows, structural, modules):
         if python and path.rsplit("/", 1)[-1] == "__init__.py":
             before = tracking.initializers.pop(path, False)
             item = tracking.observations.get(path)
-            after = bool(item and item.raw is not None and item.record["size"] <= tracking.sources.cap
-                         and python.passive_initializer(decode_text(item.raw)))
+            after = False
+            if item and item.raw is not None and item.record["size"] <= tracking.sources.cap:
+                after = python.initializer_bindings(decode_text(item.raw))
             if path in rows:
                 tracking.initializers[path] = after
-            if before != after:
+            if isinstance(before, list) and isinstance(after, list):
+                keys.update((f"initializer:{path}", name) for name in set(before) ^ set(after))
+            elif before != after:
                 keys.add(("initializer", path))
     affected = {}
     if keys:

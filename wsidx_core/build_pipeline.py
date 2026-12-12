@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import cache, partial
 from itertools import chain
 
-from wsidx_core.contracts import ARTIFACT_VERSION, IGNORE_FILE, INDEX_DIRNAME, SCHEMA
+from wsidx_core.contracts import ARTIFACT_VERSION, IGNORE_FILE, INDEX_DIRNAME, SCHEMA, SUBMODULE_CANDIDATE
 from wsidx_core.content_profile import BINARY_EXT, HEAD_CAP_MB, add_plain_summary, manifest_record, summarize
 from wsidx_core.content_readers import AnalysisModules, CONTENT_MODULES, record_content_state
 from wsidx_core.execution import DEFAULT_EXECUTION, execution_for, ordered_batches
@@ -244,14 +244,14 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
     scanned = 0
 
     @cache
-    def is_passive_initializer(rel):
+    def initializer_bindings(rel):
         size = by_path[rel]["size"]
         if size > cap:
             return False
         if tracking is not None:
             return tracking.initializer(rel, python_analyzer, by_path[rel])
         text = read_text(long_path(os.path.join(root, rel)), cap, size=size)
-        return python_analyzer.passive_initializer(text)
+        return python_analyzer.initializer_bindings(text)
 
     for rel, ap in files:
         r = by_path.get(rel)
@@ -304,8 +304,8 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
         source = {"source_reader": reader} if reader else {}
         imports = {}
         names, numbers, paths, initializer = (
-            (name_map, k_map, by_path, is_passive_initializer) if tracking is None
-            else tracking.lookups(rel, name_map, k_map, by_path, is_passive_initializer))
+            (name_map, k_map, by_path, initializer_bindings) if tracking is None
+            else tracking.lookups(rel, name_map, k_map, by_path, initializer_bindings))
         if python_analyzer and r["ext"] == ".py":
             txt = txt.replace("\r\n", "\n").replace("\r", "\n")
             parsed = python_analyzer.parse_source(txt, rel) if tracking is not None else None
@@ -478,15 +478,15 @@ def build_index(root, *, content_cap_mb, modules, boundaries=(), incremental=Fal
             "candidate": "★ 来自 candidates.jsonl，**不进** edges.jsonl（物理隔离）",
         },
         "verification_state_def": {
-            "verified": "candidates == 1 且 nearest",
-            "candidate": "candidates > 1，或普通提及的 scope_distance > 2",
+            "verified": "路径唯一且最近，满足该关系的确认条件",
+            "candidate": "路径有歧义、普通提及距离过远或包属性与子模块的绑定未确认",
             "unknown": "引用工作区之外的目标（本期无产出）",
             "invalid": "已被证伪（预留，本期不产出）",
         },
         "coverage": {
             "forms": ["filename-token", "K-number-token", "quoted-relative-path", "markdown-inline-link",
                       "markdown-reference-link"]
-                     + (["python-import", "python-dynamic-import"] if python_analyzer else []),
+                     + (["python-import", "python-dynamic-import", SUBMODULE_CANDIDATE] if python_analyzer else []),
             **analysis_coverage,
             **({"panel_boundaries": boundaries} if boundaries else {}),
             # ★ 覆盖率是一等事实（2026-09-27 加，大型工作区实测暴露）

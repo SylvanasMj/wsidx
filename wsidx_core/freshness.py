@@ -4,7 +4,7 @@ import os
 from functools import partial
 from heapq import nlargest
 
-from wsidx_core.contracts import REFERENCE_REVISION, STALE_PROBE_N
+from wsidx_core.contracts import PYTHON_IMPORT_REVISION, REFERENCE_REVISION, STALE_PROBE_N
 from wsidx_core.execution import DEFAULT_EXECUTION, ordered_batches
 from wsidx_core.generation_store import current_index_dir, has_manifest, is_sqlite_index, read_manifest
 from wsidx_core.file_fingerprint import file_record_state
@@ -59,10 +59,15 @@ def brief_status(record):
 
 
 def relation_rule_status(meta):
-    stored = (meta.get("analysis_profile") or {}).get("reference_revision")
+    profile = meta.get("analysis_profile") or {}
+    stored = profile.get("reference_revision")
     if isinstance(stored, int) and stored < REFERENCE_REVISION:
         return {"relation_rules": {"indexed": stored, "current": REFERENCE_REVISION,
                                    "state": "rebuild-for-current-rules"}}
+    python = profile.get("modules", {}).get("python-imports", {})
+    if python.get("state") == "available" and python.get("revision", 0) < PYTHON_IMPORT_REVISION:
+        return {"relation_rules": {"module": "python-imports", "indexed": python.get("revision"),
+                                   "current": PYTHON_IMPORT_REVISION, "state": "rebuild-for-current-rules"}}
     return {}
 
 

@@ -69,6 +69,15 @@ def cmd_context(args):
             continue
         groups[role].append(record)
 
+    task_queries = {}
+    if args.task:
+        if args.task.startswith("-"):
+            task_queries = {"task_files": ["focus", "--", args.task],
+                            "task_text": ["search", "--content", "--", args.task]}
+        else:
+            task_queries = {"task_files": ["focus", args.task],
+                            "task_text": ["search", args.task, "--content"]}
+
     if getattr(args, "brief", False):
         # Keep each kind of orientation clue visible even when tests dominate the tree.
         sections = {}
@@ -79,7 +88,7 @@ def cmd_context(args):
             sections[role] = {"paths": top, "known": len(paths_for_role)}
         summary = cover(meta, "context", ["manifest:path", "manifest:kind"], 0, man=probe_manifest)
         emit({"rec": "meta", "format": "brief", "files_indexed": len(manifest), "overview": sections,
-              **brief_status(summary)})
+              **brief_status(summary), **({"next_queries": task_queries} if task_queries else {})})
         return 0
 
     sections = [{"section": "directory", "known": len(directories)}]
@@ -103,10 +112,8 @@ def cmd_context(args):
     next_queries = {
         "reference_lookup": ["refs", "<workspace-relative path>"],
         "before_or_after_edit": ["check", "<workspace-relative path>"],
+        **task_queries,
     }
-    if args.task:
-        next_queries["task_files"] = ["focus", args.task]
-        next_queries["task_text"] = ["search", args.task, "--content"]
     if any(row.get("declared", {}).get("state") == "read" for row in rows):
         forms.append("live-project-manifest-declarations")
     emit(cover(meta, "context", forms, len(rows), {

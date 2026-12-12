@@ -8,9 +8,10 @@ Local workspace indexing for AI coding assistants. Find entry points, trace refe
 
 | 想知道什么 | 先查什么 | 需要核对时 |
 | --- | --- | --- |
+| 接到任务，先从哪里读？ | `context --brief --task "getlist type"` | 先看入口和测试。按需用 `next_queries` 里的参数查文件或搜正文。 |
 | 这句业务用语写在哪？ | `panel ask search "业务用语" --content --brief` | 按命中路径和行号打开源码。默认查根面板，加 `--to 面板ID` 可查指定子面板。 |
 | 手里有一整段原文？ | `panel ask search "def calculate_total" --literal --brief` | 区分大小写。只记得几个词时用 `--content --all-terms`，要求同一文件命中所有词。 |
-| 改这段行为先看哪些测试？ | `panel ask check ".:filters.py" --task "groupby case_sensitive"` | 查索引关系，并在扫描范围内找同时用到这些词的 Python 测试。打开候选看实际输入与断言。 |
+| 改这段行为先看哪些测试？ | `panel ask check ".:filters.py" --task "groupby case_sensitive"` | 看命中行和定义位置。继承来的测试可从 `pytest.nodes` 找到具体子类，运行前先确认 pytest 能收集到。 |
 | 谁引用这个文件？ | `panel ask refs "面板ID:相对路径" --brief` | 选中一项，把原简报通过管道传给同一工作区的 `panel expand refs - --item 1`，读取该代保存的证据。 |
 
 通过 MCP 接手时，用 `workspace_overview(panel=".")` 看根面板入口。已知目标可直接用 `find_references(target=".:src/module.py", format="brief")`。需要原文时，将同条路由的 `target`、`generation_id` 和所选 `item` 传给 `expand_evidence`，其中 `generation_id` 对应参数 `generation`。下面的示例演示首次建库到更新后复查。

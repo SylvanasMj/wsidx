@@ -216,6 +216,16 @@ class MaintainerInteraction(unittest.TestCase):
                 self.assertEqual("candidate", result["verification_state"])
                 self.assertEqual("test_templates.py", result["path"])
                 self.assertEqual(source.splitlines()[result["line"] - 1].strip(), result["snippet"])
+                self.assertEqual("unverified", result["pytest"]["verification_state"])
+            self.assertEqual(
+                [{"nodeid": "test_templates.py::TestTemplates::test_options", "class_line": 7,
+                  "basis": "direct-definition"}],
+                results[0]["pytest"]["nodes"],
+            )
+            self.assertEqual(
+                [{"nodeid": "test_templates.py::test_async_options", "basis": "direct-definition"}],
+                results[1]["pytest"]["nodes"],
+            )
             self.assertEqual("not-requested", rows[0]["test_execution"])
             self.assertEqual(
                 {"terms": ["case_sensitive", "groupby"], "known": 2, "returned": 2, "parse_skipped": 0},
@@ -229,6 +239,9 @@ class MaintainerInteraction(unittest.TestCase):
             self.assertEqual([results[0]], [r for r in records if r.get("section") == "behavior-task"])
             self.assertTrue(records[0]["truncated"])
             self.assertEqual(1, records[0]["behavior_test_search"]["task"]["returned"])
+            self.assertIn("--limit", records[0]["behavior_test_search"]["task"]["hint"])
+            _, absent, _ = run_cli(root, "check", "logic.py", "--task", "missing_term")
+            self.assertIn("搜索正文", absent[0]["behavior_test_search"]["task"]["hint"])
 
             _, graph, _ = run_cli(root, "check", "logic.py", "--graph-only")
             self.assertEqual({"state": "not-requested"}, graph[0]["behavior_test_search"])
@@ -239,6 +252,77 @@ class MaintainerInteraction(unittest.TestCase):
             _, punctuation, _ = run_cli(root, "check", "logic.py", "--task", "!?")
             self.assertEqual([], punctuation[0]["behavior_test_search"]["task"]["terms"])
             self.assertEqual(0, punctuation[0]["behavior_test_search"]["files_read"])
+
+    def test_task_check_distinguishes_mixin_definition_and_inherited_pytest_nodes(self):
+        from wsidx_core.behavior_tests import _task_evidence
+
+        source = (
+            "import pytest as pt\n"
+            "class _Mixin:\n"
+            "    def test_basic_interface(self):\n"
+            "        assert values.getlist(type=int)\n"
+            "class TestMultiDict(_Mixin): pass\n"
+            "class _Middle(TestMultiDict): pass\n"
+            "@pt.mark.filterwarnings('ignore')\n"
+            "class TestOrderedMultiDict(_Middle): pass\n"
+            "class TestDisabled(_Mixin): __test__ = False\n"
+            "class TestStillDisabled(TestDisabled): pass\n"
+            "class TestEnabled(TestDisabled): __test__ = True\n"
+            "class TestOverride(_Mixin):\n"
+            "    def test_basic_interface(self): pass\n"
+            "class TestAfterOverride(TestOverride): pass\n"
+            "class TestAssignment(_Mixin): test_basic_interface = None\n"
+            "class TestPossibleOverride(_Mixin):\n"
+            "    if unknown: test_basic_interface = None\n"
+            "class TestUnknown(_Mixin, Outside): pass\n"
+            "class TestConstructed(_Mixin):\n"
+            "    def __init__(self): pass\n"
+            "class TestConstructedChild(TestConstructed): pass\n"
+            "class TestReused(_Mixin): pass\n"
+            "class TestReused: pass\n"
+            "class TestChanged(_Mixin): pass\n"
+            "TestChanged.test_basic_interface = None\n"
+            + "".join(f"class TestExtra{i}(_Mixin): pass\n" for i in range(4))
+        )
+        path = "tests/test_datastructures.py"
+        rows = _task_evidence(source.encode(), {"getlist", "type"}, path=path)
+        self.assertEqual(1, len(rows))
+        row = rows[0]
+        self.assertEqual(("_Mixin.test_basic_interface", 3, 4), (row["function"], row["function_line"], row["line"]))
+        self.assertEqual({
+            "verification_state": "unverified",
+            "known": 7,
+            "truncated": True,
+            "nodes": [
+                {"nodeid": f"{path}::{name}::test_basic_interface", "class_line": line,
+                 "basis": "same-file-inheritance"}
+                for name, line in (("TestMultiDict", 5), ("TestOrderedMultiDict", 8), ("TestEnabled", 11),
+                                   ("TestExtra0", 26), ("TestExtra1", 27))
+            ],
+        }, row["pytest"])
+
+    def test_task_check_does_not_suggest_ambiguous_pytest_nodes(self):
+        from wsidx_core.behavior_tests import _task_evidence
+
+        cases = (
+            ("test_values.py", "def test_getlist(): check('getlist type')\ndef test_getlist(): pass"),
+            ("test_values.py", "class TestA:\n    def test_getlist(self): check('getlist type')\n"
+                               "    def test_getlist(self): pass"),
+            ("test_values.py", "class TestA:\n    global test_getlist\n"
+                               "    def test_getlist(self): check('getlist type')"),
+            ("test_values.py", "class _Mixin:\n    def test_getlist(self): check('getlist type')\n"
+                               "class TestA(_Mixin): pass\nclass _Mixin: pass"),
+            ("test_values.py", "def test_getlist(): check('getlist type')\ntest_getlist.__test__ = False"),
+            ("test_values.py", "@external_decorator\ndef test_getlist(): check('getlist type')"),
+            ("test_values.py", "import pytest\n@pytest.fixture\ndef test_getlist(): check('getlist type')"),
+            ("tests/helpers.py", "def test_getlist(): check('getlist type')"),
+        )
+        for path, source in cases:
+            with self.subTest(path=path, source=source):
+                rows = _task_evidence(source.encode(), {"getlist", "type"}, path=path)
+                self.assertEqual(1, len(rows))
+                self.assertEqual({"verification_state": "unverified", "nodes": [], "known": 0, "truncated": False},
+                                 rows[0]["pytest"])
 
     def test_task_and_assertion_selection_read_the_test_once(self):
         from wsidx_core.behavior_tests import find_behavior_tests

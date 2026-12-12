@@ -274,9 +274,9 @@ def _task_functions(tree):
         if isinstance(node, ast.ClassDef):
             for method in node.body:
                 if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name.startswith("test_"):
-                    yield f"{node.name}.{method.name}", method
+                    yield node, method
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-            yield node.name, node
+            yield None, node
 
 
 def _task_nodes(function):
@@ -340,7 +340,7 @@ def _task_match(function, lines, windows, window_lines):
     return match
 
 
-def _task_evidence(data, terms):
+def _task_evidence(data, terms, *, path=None, detail_limit=None):
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
         source = data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
@@ -368,11 +368,19 @@ def _task_evidence(data, terms):
         return []
     window_lines = sorted(windows)
     matches = []
-    for name, function in _task_functions(tree):
+    pytest = None
+    for owner, function in _task_functions(tree):
         if match := _task_match(function, lines, windows, window_lines):
             line, snippet = match
-            matches.append({"function": name, "function_line": function.lineno, "line": line,
-                            "snippet": snippet})
+            name = f"{owner.name}.{function.name}" if owner is not None else function.name
+            row = {"function": name, "function_line": function.lineno, "line": line, "snippet": snippet}
+            if path is not None and (detail_limit is None or len(matches) < detail_limit):
+                if pytest is None:
+                    from wsidx_core.pytest_nodes import PytestCandidates
+
+                    pytest = PytestCandidates(tree, path)
+                row["pytest"] = pytest.for_definition(owner, function)
+            matches.append(row)
     return matches
 
 
@@ -381,6 +389,7 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
              "scope": "indexed-python-test-paths", "skipped": 0}
     hits = []
     task_hits = []
+    task_known = 0
     terms = set(_TASK_WORD.findall(task or ""))
     if task is not None:
         scope["task"] = {"terms": sorted(terms), "known": 0, "returned": 0, "parse_skipped": 0}
@@ -412,13 +421,15 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
             scope["skipped"] += 1
             continue
         if terms:
-            candidates = _task_evidence(data, terms)
+            detail_limit = limit - len(task_hits)
+            candidates = _task_evidence(data, terms, path=path, detail_limit=detail_limit)
             if candidates is None:
                 scope["task"]["parse_skipped"] += 1
             else:
+                task_known += len(candidates)
                 task_hits.extend({"rec": "row", "section": "behavior-task", "verification_state": "candidate",
                                   "path": path, "basis": "task-terms-in-python-test", **candidate}
-                                 for candidate in candidates)
+                                 for candidate in candidates[:detail_limit])
         if not check_assertions:
             continue
         evidence, launches = _evidence(data, contracts, entries, records)
@@ -437,5 +448,9 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
             row["section"] = "behavior-literal"
     scope.update(known=len(hits), linked=primary, literal_only=len(hits) - primary)
     if task is not None:
-        scope["task"].update(known=len(task_hits), returned=min(len(task_hits), limit))
-    return hits[:limit] + task_hits[:limit], scope
+        scope["task"].update(known=task_known, returned=len(task_hits))
+        if task_known > len(task_hits):
+            scope["task"]["hint"] = "还有候选未显示。可提高 --limit，比较实际输入与断言。"
+        elif terms and not task_known:
+            scope["task"]["hint"] = "仅查同一调用或字符串内的同一行。可减少关键词，或在测试面板搜索正文。"
+    return hits[:limit] + task_hits, scope

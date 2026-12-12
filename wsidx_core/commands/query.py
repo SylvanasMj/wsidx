@@ -269,8 +269,7 @@ def cmd_stats(args):
           "content_scanned": meta.get("content_scanned"),
           "build_seconds": meta.get("build_seconds")})
     emit({"rec": "row", "ambiguity_buckets": bucket,
-          "means": "candidates=1 表示 token 只对上一个文件（可信）；数字越大越不可信。"
-                   "★ chain/refs 加 --max-ambig 1 或 --nearest 即可只保留可信边"})
+          "means": "candidates 只统计匹配文件数。包属性仍可能与子模块同名。只查已确认关系用 --state verified。"})
 
     # ★ 四态计数（判据 §2 ③-d：四态之和必须精确等于边总数）✓
     vs = meta.get("verification_states") or {}

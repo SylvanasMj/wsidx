@@ -14,6 +14,7 @@ from wsidx_core.content_readers import AnalysisModules
 from wsidx_core.contracts import ARTIFACT_VERSION
 from wsidx_core.execution import add_execution_options, execution_for
 from wsidx_core.file_fingerprint import DEFAULT_CONTENT_CAP_MB
+from wsidx_core.filesystem_paths import display_path
 from wsidx_core.freshness import baseline_integrity, relation_rule_status, workspace_changes
 from wsidx_core.generation_store import generation_id_at, index_read_scope, is_sqlite_index, scan_manifest
 from wsidx_core.panel_access import (
@@ -80,7 +81,8 @@ def add_panel_parser(sub):
     ask = actions.add_parser("ask", help="先用 --brief 查位置或引用，按需展开原文",
                              description="第一次定位正文用 search <词> --content --brief；查引用用 "
                                          "refs <面板ID:路径> --brief。把引用简报通过管道传给同一工作区的 "
-                                         "panel expand refs - --item 1，可读取该项原文。")
+                                         "panel expand refs - --item 1，可读取该项原文。"
+                                         "context <词> --brief 返回任务后续查询，可用 --to 指定面板。")
     ask.add_argument("command", choices=READ_COMMANDS)
     ask.add_argument("query", nargs="?", help="任务词、相对路径或 面板ID:相对路径")
     routes = ask.add_mutually_exclusive_group()
@@ -376,6 +378,12 @@ def _ask(tree, args, parser, dispatch):
             if code not in (0, 5):
                 status["state"] = "query-error"
             issues |= code == 5
+            if overview_brief and code == 0 and "next_queries" in records[0]:
+                task_files = records[0]["next_queries"]["task_files"]
+                records[0]["next_queries"] = {
+                    "task_files": ["--root", display_path(root), *task_files],
+                    "task_text": ["panel", "ask", f"--to={panel.id}", "--content", "--brief", "--", "search", query],
+                }
             if args.command in PATH_COMMANDS and not args.local:
                 profiles[panel.id] = meta.get("analysis_profile") or {}
                 for path in _resolved_targets(args.command, records):
@@ -416,6 +424,8 @@ def _ask(tree, args, parser, dispatch):
         summary["message"] = ("本次正文搜索仅查根面板，子面板可按需另查。"
                               if routes else "未路由到面板，未执行正文搜索。可指定面板重试。")
     if overview_brief:
+        if not routes and args.query and args.topic is None:
+            summary["hint"] = ["panel", "ask", "--brief", "--to=.", f"--limit={limit}", "--", "context", args.query]
         summaries = {reply["panel"]: reply["record"] for reply in replies}
         for route in snapshots:
             route.update({k: v for k, v in summaries.get(route["panel"], {}).items() if k not in ("format", "rec")})
@@ -423,7 +433,7 @@ def _ask(tree, args, parser, dispatch):
               "routes": [{k: v for k, v in route.items() if k not in ("panel_boundaries", "exit_code")}
                          for route in snapshots],
               **({"expand_view": "audit"} if any(route.get("generation_id") for route in snapshots) else {}),
-              **({"route_errors": tree.errors} if tree.errors else {})})
+              **({"route_errors": tree.errors} if tree.errors else {}), **summary})
         if failures.intersection(("query-error", "unreadable-index", "unreadable-registry")):
             return 4
         return 2 if partial or not routes else 0

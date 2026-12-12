@@ -4,7 +4,7 @@ from collections import Counter
 import os
 import re
 
-from wsidx_core.python_imports import matching_import_name
+from wsidx_core.contracts import SUBMODULE_CANDIDATE
 
 RX_KFILE = re.compile(r"^(?:claim_)?[Kk](\d{1,4})[_.]")
 RX_EV_IMPORT = re.compile(r"(^\s*(?:from|import)\s+[\w\.]*|^\s*#\s*include\s*[\"<]?)$")
@@ -18,7 +18,8 @@ EDGE_TYPE_BY_EVIDENCE = {
     "A-import": "dependency",
     # 其余全部 B-* / C-bare ⇒ reference（见 edge_type_of 的默认分支）
 }
-RESOLVED_PATH_EVIDENCE = {"python-import": "A-import", "python-dynamic-import": "A-import", "relative-path": "B-path"}
+RESOLVED_PATH_EVIDENCE = {"python-import": "A-import", "python-dynamic-import": "A-import",
+                          SUBMODULE_CANDIDATE: "A-import", "relative-path": "B-path"}
 
 
 def winning_degree(degrees):
@@ -36,7 +37,9 @@ def score_relations(edges, fingerprints, indegree):
         near = [edge for edge in group if edge["scope_distance"] == distance]
         best_degree = None
         complete = len(group) == group[0]["candidates"]
-        if complete and len(group) == 1:
+        if group[0]["form"] == SUBMODULE_CANDIDATE:
+            resolution = "binding-unknown"
+        elif complete and len(group) == 1:
             resolution = "unique"
         elif (complete and (digest := fingerprints.get(group[0]["to"]))
               and all(fingerprints.get(edge["to"]) == digest for edge in group[1:])):
@@ -49,7 +52,7 @@ def score_relations(edges, fingerprints, indegree):
             edge.pop("tie_break_is_guess", None)
             edge["nearest"] = edge["scope_distance"] == distance
             edge["resolution"] = resolution
-            verified = (edge["candidates"] == 1 and edge["nearest"]
+            verified = (resolution != "binding-unknown" and edge["candidates"] == 1 and edge["nearest"]
                         and (edge["form"] in RESOLVED_PATH_EVIDENCE or edge["scope_distance"] <= 2))
             edge["verification_state"] = "verified" if verified else "candidate"
             # The legacy hint is keyed by the winning degree of the nearest candidates.
@@ -69,6 +72,12 @@ def reference_count(edge):
 
 def related_import_hint(first, distance, edge, snippet_pad):
     if distance == 2 and first and first[0] == 1 and first[2] and verified_python_import(edge):
+        try:
+            from wsidx_core.python_imports import matching_import_name
+        except ModuleNotFoundError as exc:
+            if exc.name != "wsidx_core.python_imports":
+                raise
+            return {}
         if hint := matching_import_name(first[1], edge, snippet_pad):
             return {"import_hint": hint}
     return {}

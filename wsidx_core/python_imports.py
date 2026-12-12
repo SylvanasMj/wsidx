@@ -9,10 +9,10 @@ from collections import defaultdict
 from importlib.util import resolve_name
 from unicodedata import normalize
 
+from wsidx_core.contracts import PYTHON_IMPORT_REVISION as REVISION, SUBMODULE_CANDIDATE
 from wsidx_core.python_syntax import parse_source
 
 
-REVISION = 9
 FROM_MODULE = re.compile(r"from[ \t]+([.\w]+)")
 IMPORT_NAME = re.compile(r"[\w.]+")
 
@@ -181,23 +181,37 @@ def _declared_roots(tree, path):
     return tuple(dict.fromkeys(roots))
 
 
-def passive_initializer(text):
-    """Recognize package initializers that do not bind names or run imports."""
+def initializer_bindings(text):
+    """JSON-safe summary: True for passive, False for opaque, otherwise names bound at package scope."""
     if text is None:
         return False
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError):
+    tree, error = parse_source(text, "__init__.py")
+    if error:
         return False
-    return all(
-        isinstance(node, ast.Pass)
-        or (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str))
-        for node in tree.body
-    )
+    bound = set()
+    for node in tree.body:
+        if isinstance(node, ast.Pass) or (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                                          and isinstance(node.value.value, str)):
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound.add(alias.asname or alias.name.partition(".")[0])
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if not isinstance(target, ast.Name):
+                    return False
+                bound.add(target.id)
+        else:
+            # Conditional exports, globals() mutations etc. need runtime evidence.
+            return False
+    if "*" in bound or "__getattr__" in bound:
+        return False
+    return sorted(bound) if bound else True
 
 
-def read_imports(text, path, files, is_passive_initializer, panel_anchors=False, root_package="", namespace_package="",
+def read_imports(text, path, files, initializer, panel_anchors=False, root_package="", namespace_package="",
                  *, parsed=None):
     """Return line-based evidence and an optional parse error."""
     if "import" not in text:
@@ -232,7 +246,7 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False,
             return tuple(sorted(set(local).union(_module_candidates(absolute_roots, module, files))))
         return local
 
-    def add(node, paths, pattern, group=0, external=None):
+    def add(node, paths, pattern, group=0, external=None, *, form="python-import"):
         if not paths and not external:
             return
         line_number = node.lineno
@@ -250,7 +264,7 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False,
                     break
         if match:
             literal = match[group]
-            form, token = ("python-import", literal) if paths else ("external-python-import", external)
+            form, token = (form, literal) if paths else ("external-python-import", external)
             result[line_number].append(
                 (form, token, match.start(group), literal, paths))
 
@@ -261,6 +275,7 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False,
                 add(alias, paths, IMPORT_NAME, external=alias.name if panel_anchors else None)
         elif isinstance(node, ast.ImportFrom):
             external = None
+            package_init = None
             if not node.level:
                 paths_for = absolute_paths
                 external = node.module
@@ -291,16 +306,29 @@ def read_imports(text, path, files, is_passive_initializer, panel_anchors=False,
                             add(alias, paths_for(qualified), IMPORT_NAME,
                                 external=f"{external}.{alias.name}" if external else None)
                     continue
-                if (len(paths) != 1 or posixpath.basename(paths[0]) != "__init__.py"
-                        or not is_passive_initializer(paths[0])):
+                if len(paths) != 1 or posixpath.basename(paths[0]) != "__init__.py":
                     continue
+                package_init = paths[0]
                 parent = posixpath.dirname(paths[0])
                 paths_for = lambda name: _module_candidates((parent,), name, files)
+            else:
+                # "from . import child" can also refer to an attribute of the parent.
+                parent_init = posixpath.join(*directory_parts[:len(directory_parts) + 1 - node.level], "__init__.py")
+                if parent_init != path and parent_init in files:
+                    package_init = parent_init
             for alias in node.names:
-                if alias.name != "*":
-                    paths = paths_for(alias.name)
-                    add(alias, paths, IMPORT_NAME, external=f"{external}.{alias.name}"
-                        if not node.module and external else None)
+                if alias.name == "*":
+                    continue
+                paths = paths_for(alias.name)
+                form = "python-import"
+                if paths and package_init:
+                    bound = initializer(package_init)
+                    if bound is not True:
+                        if not bound or alias.name in bound:
+                            continue
+                        form = SUBMODULE_CANDIDATE
+                add(alias, paths, IMPORT_NAME, form=form, external=f"{external}.{alias.name}"
+                    if not node.module and external else None)
     if "import_module" in text and not absolute_paths("importlib"):
         from wsidx_core.python_dynamic_imports import literal_import_calls
 
