@@ -4,6 +4,8 @@ from collections import Counter
 import os
 import re
 
+from wsidx_core.python_imports import matching_import_name
+
 RX_KFILE = re.compile(r"^(?:claim_)?[Kk](\d{1,4})[_.]")
 RX_EV_IMPORT = re.compile(r"(^\s*(?:from|import)\s+[\w\.]*|^\s*#\s*include\s*[\"<]?)$")
 RX_EV_GUIDE = re.compile(r"(见|详见|参考|参见|依据|按照|调用|执行|运行|读|查)\s*$")
@@ -58,6 +60,18 @@ def score_relations(edges, fingerprints, indegree):
 
 def verified_python_import(edge):
     return edge.get("form") == "python-import" and edge.get("verification_state") == "verified"
+
+
+def reference_count(edge):
+    count = edge.get("count")
+    return {"count": count} if isinstance(count, int) and count > 1 else {}
+
+
+def related_import_hint(first, distance, edge, snippet_pad):
+    if distance == 2 and first and first[0] == 1 and first[2] and verified_python_import(edge):
+        if hint := matching_import_name(first[1], edge, snippet_pad):
+            return {"import_hint": hint}
+    return {}
 
 
 def related_paths(edges_for_target, seeds, depth):

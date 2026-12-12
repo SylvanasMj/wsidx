@@ -9,7 +9,7 @@ from wsidx_core.content_profile import node_type_of
 from wsidx_core.edge_access import EDGE_FILE, IncomingEdgeIndex, scan_edges
 from wsidx_core.generation_store import close_index_reads, is_sqlite_index
 from wsidx_core.freshness import brief_status
-from wsidx_core.graph import related_paths, verified_python_import
+from wsidx_core.graph import reference_count, related_import_hint, related_paths, verified_python_import
 from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.project_sources import live_check
 from wsidx_core.report import cover, emit
@@ -203,13 +203,17 @@ def cmd_check(args):
 
     related, graph_access = _indexed_relations(meta, seeds, args.depth)
     ordered = sorted(related.items(), key=lambda item: (item[1][0], not item[1][2], item[0]))
+    snippet_pad = (meta.get("coverage") or {}).get("snippet_pad")
     neighbors = []
     for path, (distance, edge, _) in ordered[:args.limit]:
         neighbors.append({
             "rec": "row", "section": "related", "path": path, "distance": distance,
             "test_path": node_type_of(path)[0] == "test",
-            "evidence": {key: edge[key] for key in (
-                "to", "form", "line", "snippet", "verification_state", "source_reader") if key in edge},
+            "evidence": {
+                **{key: edge[key] for key in ("to", "form", "line", "snippet", "verification_state", "source_reader")
+                   if key in edge},
+                **reference_count(edge), **related_import_hint(related.get(edge["to"]), distance, edge, snippet_pad),
+            },
             **live_check(root, path, records.get(path)),
         })
     issues = {"invalid-path", "ambiguous-path", "missing", "syntax-error", "unreadable"}
@@ -221,8 +225,11 @@ def cmd_check(args):
         for path, (distance, edge, verified) in related.items():
             if verified:
                 entries[path] = {"to": edge["to"], "line": edge.get("line"), "distance": distance}
-        behavior, selection = find_behavior_tests(root, records, contracts, args.limit, entries=entries,
-                                                 named_entry=not contracts and any(_entry_name(p, records) for p in entries))
+        behavior, selection = find_behavior_tests(
+            root, records, contracts, args.limit, entries=entries,
+            named_entry=not contracts and any(_entry_name(p, records) for p in entries),
+            task=getattr(args, "task", None),
+        )
     rows.extend(behavior)
     validation = None
     if args.run:
@@ -234,7 +241,11 @@ def cmd_check(args):
         validation = run_validation(root, args.run, args.test_timeout, args.junit_report)
         issue_count += validation["state"] != "passed"
         rows.append(validation)
-    emit(cover(meta, "check", ["indexed-incoming-edges", "live-python-syntax", "live-json-syntax"],
+    forms = ["indexed-incoming-edges", "live-python-syntax", "live-json-syntax"]
+    task_search = selection.get("task", {})
+    if task_search.get("terms"):
+        forms.append("live-python-test-task-terms")
+    emit(cover(meta, "check", forms,
                len(rows), {
                    "issue_count": issue_count, "depth": args.depth,
                    "related_known": len(related), "validation_state": validation["state"] if validation else "not-requested",
@@ -243,7 +254,8 @@ def cmd_check(args):
                    "graph_basis": "indexed-generation",
                    "behavior_test_search": selection, "test_selection": "first-pass",
                    "graph_access": graph_access,
-               }, total=len(inputs) + len(related) + selection.get("known", 0) + (validation is not None), man=manifest))
+               }, total=len(inputs) + len(related) + selection.get("known", 0) + task_search.get("known", 0)
+               + (validation is not None), man=manifest))
     for row in rows:
         emit(row)
     return 5 if issue_count else 0

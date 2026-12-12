@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 import re
 from collections import defaultdict
 from importlib.util import resolve_name
+from unicodedata import normalize
 
 from wsidx_core.python_syntax import parse_source
 
@@ -57,6 +58,68 @@ def _module_candidates(roots, dotted_name, files):
 
 def _character_offset(line, byte_offset):
     return len(line.encode("utf-8")[:byte_offset].decode("utf-8"))
+
+
+def _indexed_import(position, snippet_pad):
+    snippet = position.get("snippet")
+    literal = position.get("token_literal")
+    start = position.get("token_offset")
+    if not snippet or not literal or not isinstance(start, int):
+        return None
+    end = start + len(literal)
+    # A clipped identifier or alias could parse as another valid name.
+    if not 0 <= start < snippet_pad or len(snippet) - end >= snippet_pad or snippet[start:end] != literal:
+        return None
+    tree, _ = parse_source(snippet, "<indexed import>")
+    if tree is None:
+        return None
+    name = normalize("NFKC", literal)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            offset = _character_offset(snippet, node.col_offset)
+            match = FROM_MODULE.match(snippet, offset)
+            if match and match.span(1) == (start, end) and name == "." * node.level + (node.module or ""):
+                return (literal,), tuple(node.names), True
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if name != alias.name or _character_offset(snippet, alias.col_offset) != start:
+                    continue
+                if isinstance(node, ast.ImportFrom):
+                    return (literal, node.level, node.module), (alias,), False
+                if alias.asname or "." not in alias.name:
+                    return (literal,), (alias,), False
+                return (literal,), (), False
+    return None
+
+
+def _indexed_imports(edge, snippet_pad):
+    primary = _indexed_import(edge, snippet_pad)
+    if primary is None:
+        return
+    key, names, from_module = primary
+    yield 1, edge, names, from_module
+    for number, position in enumerate(edge.get("additional_occurrences", ()), 2):
+        parsed = _indexed_import(position, snippet_pad)
+        # The stored verification applies to the primary resolution. Another
+        # spelling or alias-token context may have different candidates.
+        if parsed is not None and parsed[0] == key:
+            yield number, position, parsed[1], parsed[2]
+
+
+def matching_import_name(first, second, snippet_pad):
+    """Match stored import names for navigation without inferring runtime bindings."""
+    if not isinstance(snippet_pad, int) or snippet_pad <= 0:
+        return {}
+    bound = {alias.asname or alias.name for _, _, names, _ in _indexed_imports(first, snippet_pad)
+             for alias in names if alias.name != "*"}
+    if not bound:
+        return {}
+    for occurrence, position, names, from_module in _indexed_imports(second, snippet_pad):
+        if from_module:
+            name = next((alias.name for alias in names if alias.name in bound), None)
+            if name is not None:
+                return {"state": "candidate", "name": name, "line": position["line"], "occurrence": occurrence}
+    return {}
 
 
 def _roots_for(path, files):

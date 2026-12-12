@@ -17,6 +17,66 @@ class ContentRouteTests(unittest.TestCase):
         self.assertEqual(code, actual, (argv, rows, diagnostics))
         return rows
 
+    def test_multiple_words_choose_joint_evidence_before_partial_matches(self):
+        for storage in ("jsonl", "sqlite"):
+            with self.subTest(storage=storage), make_workspace() as temp:
+                root = Path(temp)
+                sources = {"a.py": b"def alone(): pass\n",
+                           "b.py": b"def other(): pass\nreturn tally()\n",
+                           "c.py": b"def other(): pass\r\ndef    tally(): pass\n",
+                           "z.py": b"Undefined\r\ntally()\rdef tally(): pass\n"}
+                for name, data in sources.items():
+                    (root / name).write_bytes(data)
+                self.cli(root, "project", "enable", "--storage", storage)
+                search = ("panel", "ask", "search", "def tally", "--content")
+                read = AnalysisModules.read
+                with patch.object(AnalysisModules, "read", autospec=True, side_effect=read) as observed:
+                    brief, = self.cli(root, *search, "--brief")
+                self.assertCountEqual(sources, [Path(call.args[1]).name for call in observed.call_args_list])
+                route, = brief["routes"]
+                self.assertEqual([("z.py", 3, "def tally"), ("c.py", 2, "tally"), ("b.py", 2, "tally"),
+                                  ("a.py", 1, "def")],
+                                 [(m["path"], m["line"], m["term"]) for m in route["matches"]])
+                self.assertEqual(["def"], route["matches"][1]["same_line"])
+                self.assertNotIn("same_line", route["matches"][2])
+                full = self.cli(root, *search, "--limit", "1")
+                self.assertEqual(route["matches"][0], full[0]["routes"][0]["first_match"])
+                self.assertEqual([1, 2], [m["content_line"] for m in full[2]["record"]["matched_by"]])
+                reverse, = self.cli(root, "panel", "ask", "search", "tally def", "--content", "--brief")
+                self.assertEqual({"c.py", "z.py"}, {m["path"] for m in reverse["routes"][0]["matches"][:2]})
+
+    def test_literal_and_all_terms_are_independent_of_panel_scope(self):
+        with make_workspace() as temp:
+            root = Path(temp)
+            child = root / "pkg"
+            child.mkdir()
+            (root / "x.js").write_text("function compute() {}\n")
+            (root / "y.js").write_text("function Compute() {}\n")
+            (root / "z.js").write_text("function noop() {}\n")
+            (child / "entry.js").write_text("function\ncompute() {}\n")
+            self.cli(root, "panel", "register", "pkg", "pkg")
+            for path in (root, child):
+                self.cli(path, "project", "enable", "--storage", "sqlite")
+            phrase = "function compute"
+            args = ("panel", "ask", "search", phrase, "--brief")
+            for flags, expected in ((("--literal",), [1, 0]), (("--content", "--all-terms"), [2, 1]),
+                                    (("--content",), [3, 1])):
+                result, = self.cli(root, *args, *flags)
+                via_hint, = self.cli(root, *result["hint"])
+                self.assertEqual(expected, [len(route["matches"]) for route in via_hint["routes"]])
+                self.assertEqual(via_hint, self.cli(root, *args, *flags, "--all")[0])
+            header, hit = self.cli(root, "search", phrase, "--literal")
+            self.assertEqual(("LITERAL", False, ["content"], "x.js"),
+                             (header["mode"], header["fuzzy"], header["fields"], hit["path"]))
+            self.assertEqual(0, self.cli(root, "search", "FUNCTION compute", "--literal")[0]["hits"])
+            for flag in ("--all", "--all-terms"):
+                self.assertEqual(2, self.cli(root, "search", phrase, flag, "--content")[0]["hits"])
+            for argv in (("search", phrase, "--literal", "--exact"), ("search", " ", "--literal"),
+                         ("search", phrase, "--literal", "--field", "path"),
+                         (*args, "--literal", "--all-terms"), ("check", "x.js", "--graph-only", "--task", "x")):
+                with self.assertRaises(SystemExit):
+                    run_cli(root, *argv)
+
     def test_content_scope_and_unrouted_topic(self):
         for storage in ("jsonl", "sqlite"):
             with self.subTest(storage=storage), make_workspace() as temp:

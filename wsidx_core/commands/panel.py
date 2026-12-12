@@ -88,9 +88,14 @@ def add_panel_parser(sub):
     routes.add_argument("--topic", help="按登记的主题选择面板")
     routes.add_argument("--all", action="store_true", help="查整个树")
     ask.add_argument("--local", action="store_true", help="跳过跨面板候选")
-    ask.add_argument("--graph-only", action="store_true", help="check 仅按索引关系选测")
+    selection = ask.add_mutually_exclusive_group()
+    selection.add_argument("--graph-only", action="store_true", help="check 仅按索引关系选测")
+    selection.add_argument("--task", help="check 额外找出同一行含这些词的 Python 测试函数候选")
     ask.add_argument("--content", action="store_true", help="search 时读取选中面板的正文，默认仅当前根面板")
-    ask.add_argument("--exact", action="store_true", help="search 时只匹配完整文件名或相对路径")
+    mode = ask.add_mutually_exclusive_group()
+    mode.add_argument("--exact", action="store_true", help="search 时只匹配完整文件名或相对路径")
+    mode.add_argument("--literal", action="store_true", help="search 只查正文中连续的原文，区分大小写，不分词")
+    mode.add_argument("--all-terms", action="store_true", help="search 所有词须在同一文件命中，--all 仍表示查所有面板")
     summary = ask.add_mutually_exclusive_group()
     summary.add_argument("--compact", action="store_true", help="search 或 refs 的简明首屏，跨面板引用按需展开")
     summary.add_argument("--brief", action="store_true", help="context 的入口和测试、精确/正文 search 或 refs 的位置")
@@ -175,7 +180,7 @@ def _routes(tree, args):
 
 def _read(parser, dispatch, root, index, command, queries, limit, content=False, *,
           exact_field=None, exact_path=False, reference_offset=None, selected_item=False, overview_brief=False,
-          graph_only=False):
+          graph_only=False, task=None, literal=False, all_terms=False):
     argv = ["--root", str(root), command, "--limit", str(limit)]
     if command == "context":
         if overview_brief:
@@ -185,6 +190,12 @@ def _read(parser, dispatch, root, index, command, queries, limit, content=False,
     else:
         if graph_only and command == "check":
             argv.append("--graph-only")
+        if task is not None:
+            argv.append(f"--task={task}")
+        if literal:
+            argv.append("--literal")
+        if all_terms:
+            argv.append("--all-terms")
         if content:
             argv.append("--content")
         if exact_field:
@@ -221,7 +232,7 @@ def _ancestor_targets(targets):
 
 
 def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles, include_generation=False,
-                   graph_only=False):
+                   graph_only=False, task=None):
     replies, snapshots = [], []
     checked_owners, nonempty_or_incomplete = set(), set()
     ancestors = _ancestor_targets(targets)
@@ -275,7 +286,7 @@ def _cross_replies(tree, targets, command, limit, parser, dispatch, *, profiles,
                 for path in paths:
                     assert_owned(root, path, status["panel_boundaries"])
                 code, records = _read(parser, dispatch, root, index, "check", paths, limit,
-                                      exact_path=True, graph_only=graph_only)
+                                      exact_path=True, graph_only=graph_only, task=task)
                 status["check_exit_code"] = code
                 if code not in (0, 5):
                     status["state"] = "query-error"
@@ -305,6 +316,14 @@ def _check_followup(panel, generation, records):
 
 
 def _ask(tree, args, parser, dispatch):
+    if args.task is not None and (args.command != "check" or not args.task.strip()):
+        raise PanelRequestError("--task 仅适用于 check，需要测试关键词")
+    if args.all_terms and args.command != "search":
+        raise PanelRequestError("--all-terms 适用于 search")
+    if args.literal:
+        if args.command != "search" or not (args.query or "").strip():
+            raise PanelRequestError("--literal 仅适用于非空的 search 正文查询")
+        args.content = True
     if args.graph_only and args.command != "check":
         raise PanelRequestError("--graph-only 适用于 check")
     if args.full and args.command != "context":
@@ -347,7 +366,8 @@ def _ask(tree, args, parser, dispatch):
             exact_path = args.command in PATH_COMMANDS and not is_basename_query(args.query)
             code, records = _read(parser, dispatch, root, index, args.command, [query], limit, args.content,
                                   exact_field=exact_field, exact_path=exact_path,
-                                  overview_brief=overview_brief, graph_only=args.graph_only)
+                                  overview_brief=overview_brief, graph_only=args.graph_only, task=args.task,
+                                  literal=args.literal, all_terms=args.all_terms)
             status["exit_code"] = code
             if args.content and not compact and code == 0:
                 status["content_scanned"] = records[0]["content_scanned"]
@@ -370,7 +390,7 @@ def _ask(tree, args, parser, dispatch):
             status.update(state="query-error", message=str(exc))
 
     cross, related, empty_owners = (_cross_replies(tree, targets, args.command, limit, parser, dispatch,
-                                                  profiles=profiles, graph_only=args.graph_only)
+                                                  profiles=profiles, graph_only=args.graph_only, task=args.task)
                                     if targets and not compact else ([], [], set()))
     failures = {status["state"] for status in snapshots + related if status["state"] != "ready"}
     failures.update(state for state, _ in tree.errors.values())
@@ -389,7 +409,10 @@ def _ask(tree, args, parser, dispatch):
     elif args.content and (not routes or (route_by == "root" and snapshots[0]["panel_boundaries"])):
         selector = "--all" if routes else "--to=."
         limits = [f"--limit={args.limit}"] if args.limit is not None else []
-        summary["hint"] = ["panel", "ask", "--content", "--brief", selector, *limits, "--", "search", args.query]
+        flags = ["--literal"] if args.literal else ["--content"]
+        if args.all_terms:
+            flags.append("--all-terms")
+        summary["hint"] = ["panel", "ask", *flags, "--brief", selector, *limits, "--", "search", args.query]
         summary["message"] = ("本次正文搜索仅查根面板，子面板可按需另查。"
                               if routes else "未路由到面板，未执行正文搜索。可指定面板重试。")
     if overview_brief:

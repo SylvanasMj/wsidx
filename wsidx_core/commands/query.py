@@ -12,7 +12,7 @@ from wsidx_core.freshness import workspace_changes
 from wsidx_core.generation_store import is_sqlite_index
 from wsidx_core.lookup import has_current_prefix, norm, resolve_candidates
 from wsidx_core.report import cover, emit, note
-from wsidx_core.search import first_literal_line, search_norm, search_terms, _search_field_values, _search_match
+from wsidx_core.search import content_focus, locate_content, match_fields, search_norm, search_terms, _search_field_values
 from wsidx_core.store import IndexView, incoming_edge_reader, index_dir, load_index
 from wsidx_core.workspace_scan import load_ignore, walk
 
@@ -105,13 +105,17 @@ def cmd_search(args):
     man, _, meta = idx
     if exact:
         return _exact_search(args, man, meta)
-    terms = search_terms(args.query)
+    literal = getattr(args, "literal", False)
+    terms = [(args.query, args.query)] if literal else search_terms(args.query)
     fields = [args.field] if args.field else ["path", "basename", "head"]
-    if args.content and "content" not in fields:
+    if literal:
+        fields = ["content"]
+    elif args.content and "content" not in fields:
         fields.append("content")
     modules = AnalysisModules(getattr(args, "disable_module", ())) if "content" in fields else None
     scope = search_norm(args.scope).rstrip("/") if args.scope else None
     candidates = []
+    frequency = Counter()
     content_diag = {"content_scanned": 0, "content_bytes_read": 0}
     for record in man:
         path_norm = search_norm(record.get("path"))
@@ -120,44 +124,33 @@ def cmd_search(args):
         if args.kind and record.get("kind") != args.kind:
             continue
         values = _search_field_values(record, fields, meta.root, modules, content_diag)
-        matched = []
-        for original, term in terms:
-            hit = _search_match(term, values, allow_fuzzy=not args.no_fuzzy)
-            if hit:
-                tier, score, field, method = hit
-                matched.append({"term": original, "field": field, "method": method,
-                                "_tier": tier, "_score": score})
-        if not terms or (args.all_terms and len(matched) != len(terms)):
+        text = values.get("content", "")
+        matched, coverage, tier, score = match_fields(terms, values, literal=literal, fuzzy=not args.no_fuzzy)
+        if not matched or (args.all_terms and len(matched) != len(terms)):
             continue
-        if not args.all_terms and not matched:
-            continue
-        tier_key = tuple(sorted(x["_tier"] for x in matched))
-        score = sum(x["_score"] for x in matched) / len(matched)
-        for x in matched:
-            x.pop("_tier", None)
-            x.pop("_score", None)
-            if values.get("content") and record.get("ext") not in CONTENT_MODULES:
-                line = first_literal_line(values["content"], x["term"])
-                if line is not None:
-                    x["content_line"] = line
-        candidates.append((tier_key, -len(matched), -score,
-                           search_norm(record["path"]), record["path"], score, matched, record))
-    candidates.sort(key=lambda x: x[:5])
+        joint = None
+        if text and record.get("ext") not in CONTENT_MODULES:
+            joint = locate_content(text, args.query, matched, len(terms), frequency)
+        # A partial tier tuple used to sort before its longer, more complete prefix.
+        proximity = 2 if joint is None else int("same_line" in joint)
+        rank = (-coverage, proximity, tier, -score, path_norm, record["path"])
+        candidates.append((rank, score, matched, record, joint))
+    candidates.sort(key=lambda x: x[0])
     total = len(candidates)
     shown = candidates[:args.limit]
-    forms = ["manifest:path", "manifest:basename", "manifest:head"]
-    if "content" in fields:
-        forms.append("content:body")
+    forms = ["content:body" if field == "content" else f"manifest:{field}" for field in fields]
     emit(cover(meta, "search", forms, len(shown), {
         "query": args.query, "terms": [x[0] for x in terms],
-        "mode": "ALL" if args.all_terms else "ANY", "fields": fields,
-        "scope": args.scope, "fuzzy": not args.no_fuzzy,
+        "mode": "LITERAL" if literal else "ALL" if args.all_terms else "ANY", "fields": fields,
+        "scope": args.scope, "fuzzy": not (literal or args.no_fuzzy),
         **content_diag,
         "content_cap_bytes": int(DEFAULT_CONTENT_CAP_MB * 1024 * 1024),
     }, total=total, man=man))
-    for _, __, ___, ____, _____, score, matched, record in shown:
+    for _, score, matched, record, joint in shown:
+        focus = joint or content_focus(matched, frequency)
         emit({"rec": "row", "path": record["path"], "kind": record["kind"],
               "match_state": "candidate", "matched_by": matched,
+              **({"content_focus": focus} if focus else {}),
               "score": round(score, 4)})
     if total > len(shown):
         note("★ search 候选已截断：共 %d 条，只显示 %d 条" % (total, len(shown)))

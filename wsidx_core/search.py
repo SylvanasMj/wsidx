@@ -1,6 +1,7 @@
 """Lexical search helpers: normalization, term splitting, field matching."""
 
 import difflib
+import io
 import os
 import re
 import unicodedata
@@ -19,7 +20,7 @@ def search_norm(value):
 def search_terms(query):
     """Split a small human query into deterministic lexical terms."""
     raw = re.findall(r"[^\s,，、;；]+", str(query or ""))
-    return [(x, search_norm(x)) for x in raw if search_norm(x)]
+    return [(x, term) for x in raw if (term := search_norm(x))]
 
 
 def _search_field_values(record, fields, root, modules, diag):
@@ -56,35 +57,35 @@ def first_literal_line(text, literal):
         return 1 + text.count("\n", 0, offset) + text.count("\r", 0, offset) - text.count("\r\n", 0, offset)
 
 
-def _search_match(term, values, allow_fuzzy=True):
+def search_variants(values):
+    """Normalize each field once per file, independent of the number of query terms."""
+    for field, value in values.items():
+        if not value:
+            continue
+        yield field, value, search_norm(value), False
+        base = os.path.basename(value)
+        if base and base != value:
+            yield field, base, search_norm(base), False
+        stem = os.path.splitext(base)[0]
+        if stem and stem != base:
+            yield field, stem, search_norm(stem), True
+
+
+def _search_match(term, values, variants, allow_fuzzy=True):
     """Return the strongest lexical match for one term, or None.
 
     The returned tier is a ranking signal only.  Search rows remain candidates
     and never become graph edges or verified facts.
     """
     best = None
-    for field, value in values.items():
-        if not value:
-            continue
-        base = os.path.basename(value)
-        stem = os.path.splitext(base)[0]
-        options = ((field, value, False), (field, base, False), (field, stem, True))
-        for f, candidate, extensionless in options:
-            if not candidate:
-                continue
-            raw_candidate = str(candidate).casefold()
-            if raw_candidate == term:
-                hit = (1 if extensionless else 0, 0.98 if extensionless else 1.0,
-                       f, "normalized" if extensionless else "exact")
-            elif search_norm(candidate) == term:
-                hit = (1, 0.98, f, "normalized")
-            elif term in search_norm(candidate):
-                hit = (2, 0.82, f, "substring")
-            else:
-                hit = None
-            if hit and (best is None or hit[0] < best[0] or
-                        (hit[0] == best[0] and hit[1] > best[1])):
-                best = hit
+    for field, candidate, normalized, extensionless in variants:
+        if normalized == term:
+            if not extensionless and candidate.casefold() == term:
+                return 0, 1.0, field, "exact"
+            if best is None or best[0] > 1:
+                best = (1, 0.98, field, "normalized")
+        elif best is None and term in normalized:
+            best = (2, 0.82, field, "substring")
     if best is not None or not allow_fuzzy or len(term) < 3:
         return best
     # Fuzzy is deliberately basename/stem-only and length-gated to avoid
@@ -101,3 +102,55 @@ def _search_match(term, values, allow_fuzzy=True):
                                   (best[0] == 3 and fuzzy_score > best[1])):
                 best = (3, fuzzy_score, field, "fuzzy")
     return best
+
+
+def match_fields(terms, values, *, literal, fuzzy):
+    """Return per-term evidence, distinct non-fuzzy coverage, tier and mean score."""
+    if literal:
+        query = terms[0][0]
+        hits = [{"term": query, "field": "content", "method": "literal"}] if query in values["content"] else []
+        return hits, len(hits), 0, 1.0
+    variants = tuple(search_variants(values))
+    matched, strong = [], set()
+    best, score = 3, 0.0
+    for original, term in terms:
+        hit = _search_match(term, values, variants, allow_fuzzy=fuzzy)
+        if hit:
+            tier, weight, field, method = hit
+            if tier < 3:
+                strong.add(term)
+            best = min(best, tier)
+            score += weight
+            matched.append({"term": original, "field": field, "method": method})
+    return matched, len(strong), best, score / len(matched) if matched else 0.0
+
+
+def locate_content(text, query, matched, term_count, frequency):
+    """Keep individual first occurrences intact; prefer a joint source line for navigation."""
+    for hit in matched:
+        line = first_literal_line(text, hit["term"])
+        if line is not None:
+            hit["content_line"] = line
+    if term_count < 2:
+        return None
+    words = {hit["term"] for hit in matched if "content_line" in hit}
+    frequency.update(words)
+    if len(matched) < term_count or any("content_line" not in hit for hit in matched):
+        return None
+    line = None if "\n" in query or "\r" in query else first_literal_line(text, query)
+    if line is not None:
+        return {"term": query, "line": line}
+    # Count only physical line endings, just like first_literal_line.
+    words = sorted(words, key=lambda word: (-len(word), word))
+    first, *others = words
+    for number, source in enumerate(io.StringIO(text, newline=None), 1):
+        if first in source and all(word in source for word in others):
+            return {"term": first, "same_line": others, "line": number}
+
+
+def content_focus(matched, frequency):
+    """If terms are scattered, point to one spelling and claim only that spelling."""
+    located = [hit for hit in matched if "content_line" in hit]
+    if len(located) > 1:
+        hit = min(located, key=lambda m: (frequency[m["term"]], -len(m["term"])))
+        return {"term": hit["term"], "line": hit["content_line"]}

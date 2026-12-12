@@ -398,6 +398,9 @@ class SQLiteStoreTests(unittest.TestCase):
         self.assertEqual(legacy["count"], 2)
         self.assertFalse(legacy["occurrences_complete"])
         self.assertNotIn("additional_occurrences", legacy)
+        [brief] = self.call("panel", "ask", "refs", ".:a.py", "--brief")
+        [reference] = brief["routes"][0]["references"]
+        self.assertEqual((reference["item"], reference["line"], reference["count"]), (1, 1, 2))
         missing = self.call(*args, "--item", "1", "--occurrence", "2", code=2)
         self.assertIn("未保存位置", missing[0]["message"])
 

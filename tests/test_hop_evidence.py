@@ -58,6 +58,46 @@ class HopEvidenceTests(unittest.TestCase):
                 self.assertNotIn("local_second_hops", dynamic["first_hop"])
                 (self.root / "new.py").unlink()
 
+    def test_second_hop_hint_identifies_a_later_import_without_changing_the_reference_item(self):
+        self.write("seed.py", "OTHER = 1\nFILTERS = {}\n")
+        self.write("defaults.py", "from seed import OTHER\nfrom seed import FILTERS as DEFAULT_FILTERS\n")
+        self.write("docs.md", "[defaults](defaults.py)\n")
+        self.write("environment.py", "from defaults import BLOCK_END_STRING\n"
+                   "from defaults import FILTERS\nfrom defaults import OTHER_DEFAULT\nimport defaults\n"
+                   "from defaults import DEFAULT_FILTERS as configured  # the relevant name\n")
+        self.write("unmatched.py", "from defaults import FILTERS\nfrom defaults import OTHER_DEFAULT\n")
+        self.write("single.py", "from defaults import UNKNOWN\n")
+        for storage in ("jsonl", "sqlite"):
+            with self.subTest(storage=storage):
+                self.call("project", "enable", "--storage", storage)
+                [brief] = self.call("panel", "ask", "refs", ".:defaults.py", "--brief")
+                [route] = brief["routes"]
+                refs = {row["path"]: row for row in route["references"]}
+                env = refs["environment.py"]
+                self.assertEqual((env["line"], env["item"], env["count"]), (1, 2, 5))
+                self.assertNotIn("count", refs["single.py"])
+                for via in (None, "defaults.py"):
+                    result = supplement(self.root, ".:seed.py", "impact", 10, self.panel, via=via)
+                    self.assertEqual(result["state"], "ready")
+                    self.assertEqual(result["reference_page"]["generation_id"], route["generation_id"])
+                    affected = {row["path"]: row for row in result["affected"]}
+                    self.assertEqual((affected["defaults.py"]["item"], affected["defaults.py"]["count"]), (1, 2))
+                    second = affected["environment.py"]
+                    self.assertEqual((second["line"], second["count"], second["via"]), (1, 5, "defaults.py"))
+                    hint = second["import_hint"]
+                    self.assertEqual(hint, {"state": "candidate", "name": "DEFAULT_FILTERS", "line": 5,
+                                            "occurrence": 5})
+                    self.assertNotIn("import_hint", affected["unmatched.py"])
+                    self.assertEqual(affected["unmatched.py"]["count"], 2)
+                    self.assertNotIn("count", affected["single.py"])
+                _, selected = self.call("panel", "expand", "refs", route["target"],
+                                        "--generation", route["generation_id"], "--item", str(env["item"]),
+                                        "--occurrence", str(hint["occurrence"]))
+                [position] = selected["occurrences"]
+                self.assertEqual((selected["path"], selected["count"]), ("environment.py", 5))
+                self.assertEqual((position["occurrence"], position["line"]), (5, 5))
+                self.assertTrue(position["snippet"].startswith("from defaults import DEFAULT_FILTERS"))
+
     def test_discover_cross_panel_test_from_unscoped_impact(self):
         self.write("engine/seed.py", "value = 1\n")
         self.write("engine/reader.py", "from seed import value\n")

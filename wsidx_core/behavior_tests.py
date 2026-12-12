@@ -1,9 +1,10 @@
-"""Bounded test selection from Python assertions, CLI invocations and indexed imports."""
+"""Bounded test selection from Python assertions, CLI invocations and task terms."""
 
 import ast
 import io
 import re
 import tokenize
+from collections import defaultdict
 from pathlib import Path
 
 from wsidx_core.content_profile import node_type_of
@@ -13,6 +14,9 @@ from wsidx_core.python_syntax import unique_bindings
 
 _LABEL = re.compile(rb"""(["'])([a-z][a-z0-9]{1,30}(?:-[a-z0-9]{1,30})+)\1""")
 _ARG_LITERAL = re.compile(rb"""(?=(["'])([\w./\\\x80-\xff -]+)\1)""")
+_TASK_WORD = re.compile(r"\w+")
+_TASK_TOKEN_TYPES = {tokenize.NAME, tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", -1)}
+_TASK_SNIPPET_CAP = 240
 _MAX_FILES = 64
 _MAX_BYTES = 1024 * 1024
 _RUNNERS = {"subprocess.run", "subprocess.check_output", "subprocess.check_call", "subprocess.call", "subprocess.Popen"}
@@ -264,11 +268,94 @@ def _evidence(data, contracts, entries, records):
     return found[:5], bool(found and "launch" in found[0])
 
 
-def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry):
+def _task_functions(tree):
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for method in node.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name.startswith("test_"):
+                    yield f"{node.name}.{method.name}", method
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            yield node.name, node
+
+
+def _task_nodes(function):
+    body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
+    pending = list(reversed(body))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, (ast.Call, ast.JoinedStr)) or _text(node) is not None:
+            yield node
+        pending.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _task_match(function, lines, words, terms):
+    match = None
+    for node in _task_nodes(function):
+        stop = min(node.end_lineno + 1, match[0]) if match else node.end_lineno + 1
+        for line in range(node.lineno, stop):
+            if line not in words:
+                continue
+            source = lines[line - 1]
+            # tokenize columns count characters. AST columns count UTF-8 bytes.
+            raw = source.encode("utf-8")
+            start_column = len(raw[:node.col_offset].decode("utf-8")) if line == node.lineno else 0
+            end_column = len(raw[:node.end_col_offset].decode("utf-8")) if line == node.end_lineno else len(source)
+            spans = {}
+            for word, start, end in words[line]:
+                if start >= start_column and end <= end_column:
+                    spans.setdefault(word, (start, end))
+            if len(spans) != len(terms):
+                continue
+            left = min(start for start, _ in spans.values())
+            right = max(end for _, end in spans.values())
+            if right - left > _TASK_SNIPPET_CAP:
+                continue
+            offset = max(0, left - min(40, _TASK_SNIPPET_CAP - (right - left)))
+            match = line, source[offset:offset + _TASK_SNIPPET_CAP].strip()
+            break
+    return match
+
+
+def _task_evidence(data, terms):
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+        source = data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+        if any(term not in source for term in terms):
+            return []
+        tree = ast.parse(source)
+        words = defaultdict(list)
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type in _TASK_TOKEN_TYPES:
+                for line, fragment in enumerate(token.string.split("\n"), token.start[0]):
+                    offset = token.start[1] if line == token.start[0] else 0
+                    for word in _TASK_WORD.finditer(fragment):
+                        if word[0] in terms:
+                            words[line].append((word[0], offset + word.start(), offset + word.end()))
+    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError, LookupError):
+        return None
+
+    lines = source.split("\n")
+    matches = []
+    for name, function in _task_functions(tree):
+        if match := _task_match(function, lines, words, terms):
+            line, snippet = match
+            matches.append({"function": name, "function_line": function.lineno, "line": line,
+                            "snippet": snippet})
+    return matches
+
+
+def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry, task=None):
     scope = {"basis": "python-assertions", "files_read": 0, "bytes_read": 0, "known": 0, "linked": 0, "literal_only": 0,
              "scope": "indexed-python-test-paths", "skipped": 0}
     hits = []
-    if not entries or not (contracts or named_entry):
+    task_hits = []
+    terms = set(_TASK_WORD.findall(task or ""))
+    if task is not None:
+        scope["task"] = {"terms": sorted(terms), "known": 0, "returned": 0, "parse_skipped": 0}
+    check_assertions = bool(entries and (contracts or named_entry))
+    if not (check_assertions or terms):
         return hits, scope
     root = Path(long_path(root))
     paths = sorted(path for path in records if path.endswith(".py") and node_type_of(path)[0] == "test")
@@ -294,6 +381,16 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
         if len(data) > budget:
             scope["skipped"] += 1
             continue
+        if terms:
+            candidates = _task_evidence(data, terms)
+            if candidates is None:
+                scope["task"]["parse_skipped"] += 1
+            else:
+                task_hits.extend({"rec": "row", "section": "behavior-task", "verification_state": "candidate",
+                                  "path": path, "basis": "task-terms-in-python-test", **candidate}
+                                 for candidate in candidates)
+        if not check_assertions:
+            continue
         evidence, launches = _evidence(data, contracts, entries, records)
         if evidence is None:
             scope["skipped"] += 1
@@ -309,4 +406,6 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
         for row in hits[primary:]:
             row["section"] = "behavior-literal"
     scope.update(known=len(hits), linked=primary, literal_only=len(hits) - primary)
-    return hits[:limit], scope
+    if task is not None:
+        scope["task"].update(known=len(task_hits), returned=min(len(task_hits), limit))
+    return hits[:limit] + task_hits[:limit], scope

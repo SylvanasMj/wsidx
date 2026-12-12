@@ -42,6 +42,8 @@ Windows 本地工作区的深目录可以沿用普通的 `--root` 路径写法�
 
 这项检查最多读取 64 份索引内测试、合计 1 MiB，单文件上限 128 KiB。读取量、略过数及命中数见 `behavior_test_search`。只按索引关系选测用 `--graph-only`。
 
+知道要检查的业务行为时，可以运行 `panel ask check '.:src/jinja2/filters.py' --task 'groupby case_sensitive'`。直接使用 `check` 也支持 `--task`。它在同一读取预算内查找模块顶层或类中直接定义的 Python `test_*` 函数，要求同一个调用或字符串的同一源码行出现所有完整词，区分大小写，保留下划线。每个函数最多给一条 `behavior-task` 候选。候选数量、解析跳过数和本次返回数见 `behavior_test_search.task`，`--limit` 单独限制这组候选。跨行写法、辅助函数和未扫描的文件可能漏掉。命中只说明词语出现，仍须检查真实输入和断言，尤其是省略参数时的默认行为。`--task` 与 `--graph-only` 互斥。
+
 当测试先把子进程结果赋给本地变量，再用该变量做断言时，`assignment` 给出被断言变量的名称与赋值行，`launch` 给出启动行及入口。分析沿同一函数内可追踪的顺序赋值进行，支持 `.stdout`、`.strip()` 等常见取值。变量被改写、跨控制流或经过无法判断的调用时，需按返回的其余证据选测。
 
 Markdown 单行内联链接和引用式链接按来源目录解析。引用式链接使用本文档首个有效的同名定义，支持完整、折叠及简写标签。`refs --occurrences` 或按条目展开可同时看到使用位置、定义行列和原始目的地址。独立行上的定义可以放在使用位置之后，围栏代码里的示例不计为链接。HTML 注释里的定义、链接和裸文件名都会跳过。独立注释块结束行上的余文属于原始 HTML，正文行内注释闭合后的链接仍可查询。这里核验文件路径，片段所指的标题需另查。Python 模块的显式导入和可识别的字面量动态导入有不同的关系类型。变量决定的运行时目标需结合源码和测试确认。从旧索引升级，在对应项目执行 `project update --reconcile`，普通索引执行 `panel maintain`，使已有文件也按新规则解析。
@@ -72,6 +74,12 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 `panel ask` 支持 `context`、`search`、`refs` 和 `check`。文件查询可直接给总面板相对路径，或用 `面板ID:文件路径` 精确指定。一般任务词可以按登记的名称和主题路由。AI 可以通过 `schema` 读取实际参数和调用流程。
 
 从总面板执行 `panel ask search '要找的文字' --content --brief` 会读取根面板已收录的文件。用 `--to 面板ID` 指定子面板，用 `--all` 搜整棵树，也可用 `--topic` 限定主题。每个已查询面板给出实际读到正文的文件数 `content_scanned` 和命中的 `matches`。普通文本中能逐字定位的词附首个命中行。仅匹配文件名、标题、模糊词或提取文稿时列出匹配字段。部分文件无法读取或只读了开头时，简报会给出相应数量。
+
+| 已知的信息 | 用法与范围 |
+| --- | --- |
+| 几个线索 | `panel ask search 'groupby case_sensitive' --content --brief` 保留只命中部分词的候选，优先覆盖更多不同词的非模糊命中。在覆盖相同时，优先连续原文，其次是同一行命中。另一个词也在此行时见 `same_line`。词分散时优先指向出现文件较少的词。单词查询仍指向首次逐字命中，可能是调用或注释。 |
+| 所有词都需要 | 加 `--all-terms` 要求所有词在同一文件命中，可以分散于不同字段和行，保留原有模糊匹配。独立 `search` 也接受旧写法 `--all`。面板命令的 `--all` 始终选择所有面板，可和 `--all-terms` 一起使用。 |
+| 连续原文 | `panel ask search 'def sync_do_groupby' --literal --brief` 只查正文，区分大小写和空格，每个文件只取首次出现。也可用独立 `search --literal`。仍受面板清单和读取上限约束。MCP 的 `workspace_workflow(search="literal", query="def sync_do_groupby")` 直接搜索工作树，忽略规则和范围可能不同。 |
 
 `refs` 和 `check` 会查看沿路上级面板已发布的路径和模块名证据，也会查显式依赖目标面板的直接关联方。JavaScript 和 TypeScript 相对导入省略扩展名时，可回查同路径文件和目录入口。Python 分析模块也能收录可以从字符串字面量确定模块名的 `importlib.import_module` 调用。跨面板结果会带面板、文件、行号和原文，并标为候选。`check` 会从候选文件继续找该面板里的相关测试。用 `--local` 只查已路由的面板。实际执行测试可在对应目录调用 `wsidx check --run`。
 
@@ -180,6 +188,8 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 对当前不显示 MCP 进度的 Codex，可以把同一已知路径的纯定位调用和需要的补充调用放进一个并行批次。两个结果分别完成，在原任务中使用。查询复用已发布索引，项目实时更新可单独开启。
 
 需要查看某处原文时，从 `supplement.reference_page` 取 `target` 和 `generation_id`，从该引用或直接影响项取 `item`，调用 `expand_evidence`。可再给 `occurrence` 只读一个位置。间接影响项的 `via` 指出应该进一步核对的中间文件。
+
+同一关系有多处引用时，简报用 `count` 给出总数，`line` 仍为代表行。两跳 Python 导入在已有片段内能匹配到名称时，会给出 `import_hint`，包含候选名称、行号和出现序号。查看它时先查中间文件 `面板:via` 的引用简报，确认代际与原影响页一致，按下游文件路径和关系类型取得该简报的 `item`，再用 `import_hint.occurrence` 展开。导入别名可能被重新赋值，名称匹配只用于导航。片段截断、缺失或无法解析时可能没有提示。
 
 #### MCP 查询缓存
 

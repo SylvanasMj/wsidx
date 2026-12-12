@@ -169,7 +169,7 @@ def build_server(root: Path, query_cache=None):
         include: Literal["none", "references", "impact"] = "none", limit: PositiveInt = 10,
         path: text | None = None, via: text | None = None,
     ) -> types.CallToolResult:
-        """Locate a file or literal. For impact, via selects a panel-relative first hop. Follow first_hop.follow_up for its local incoming evidence or cross_from_first_hops for other panels."""
+        """Locate a file or literal. For impact, via selects a panel-relative first hop. Follow first_hop.follow_up for its local incoming evidence or cross_from_first_hops for other panels. For an import_hint candidate, use its occurrence with the matching item from via's same-generation references."""
         errors = (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)
         try:
             if path is not None and (search != "path" or (query is not None and query != path)):

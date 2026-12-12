@@ -332,7 +332,7 @@ class PanelTests(unittest.TestCase):
         self.write("services/auth/nested/LOGIN_CONFIG.py", "SETTING = 4\n")
         self.write("services/auth/old_login_config.py", "SETTING = 5\n")
         self.maintain_tree()
-        with mock.patch.object(query, "_search_match", side_effect=AssertionError("no lexical or fuzzy scoring")):
+        with mock.patch.object(query, "match_fields", side_effect=AssertionError("no lexical or fuzzy scoring")):
             meta, rows = self.call("ask", "search", "login_config.py", "--to", "后端/登录", "--exact", "--compact")
             self.assertEqual({row["record"]["path"] for row in rows}, {"login_config.py", "nested/LOGIN_CONFIG.py"})
             self.assertTrue(meta["routes"][0]["ambiguous"])

@@ -193,9 +193,9 @@ def cmd_schema(args):
               {"name": "find", "args": ["<词>", "--limit N", "--kind doc|code|binary|other", "--content"],
                "does": "默认查文件路径与摘要。--content 扩展至正文，--kind 可限定文件类别。"},
               {"name": "context", "args": ["--limit N"], "does": "列出项目的入口、配置与测试线索。"},
-              {"name": "check", "args": ["<路径>", "--limit N", "--run PROGRAM ..."],
+              {"name": "check", "args": ["<路径>", "--limit N", "--task WORDS | --graph-only", "--run PROGRAM ..."],
                "does": "检查目标文件与关联测试，可执行指定的验证命令。"},
-              {"name": "search", "args": ["<query>", "--all", "--scope PATH", "--field F", "--content", "--no-fuzzy", "--exact"],
+              {"name": "search", "args": ["<query>", "--all-terms", "--scope PATH", "--field F", "--content", "--literal", "--no-fuzzy", "--exact"],
                "does": "★ 只读 manifest 的 path/basename/head（正文需显式开启），返回 lexical candidate。"
                        "支持 exact → normalized → substring → fuzzy 分级，以及 ANY/ALL 联合搜索。"
                        "--exact 按完整文件名或相对路径精确匹配，保留同名候选。"
@@ -371,8 +371,10 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
 
     se = sub.add_parser("search", help="模糊/联合候选搜索（只读 manifest，不产生边）")
     se.add_argument("query", help="一个或多个空格/逗号分隔的词")
-    se.add_argument("--all", dest="all_terms", action="store_true",
-                    help="所有词必须在同一候选文件中命中（默认 ANY）")
+    mode = se.add_mutually_exclusive_group()
+    mode.add_argument("--all", "--all-terms", dest="all_terms", action="store_true",
+                      help="所有词必须在同一候选文件中命中（默认 ANY）")
+    mode.add_argument("--literal", action="store_true", help="只查正文中连续的原文，区分大小写，不分词")
     se.add_argument("--scope", default=None, help="路径前缀范围，如 forge_weight_module")
     se.add_argument("--field", choices=["path", "basename", "head", "content"],
                     default=None, help="只查指定字段；content 会读正文")
@@ -536,7 +538,9 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     check.add_argument("--depth", type=int, default=2, help="沿已解析的 Python 导入回查几跳")
     check.add_argument("--limit", type=int, default=50, help="最多列出和检查多少个关联文件")
     check.add_argument("--test-timeout", type=float, default=120, help="指定的验证命令可运行的秒数")
-    check.add_argument("--graph-only", action="store_true", help="仅按索引关系选测，省略断言字面量的有界搜索")
+    selection = check.add_mutually_exclusive_group()
+    selection.add_argument("--graph-only", action="store_true", help="仅按索引关系选测，省略断言字面量的有界搜索")
+    selection.add_argument("--task", help="额外找出同一行含这些词的 Python 测试函数候选")
     check.add_argument("--junit-report", help="验证命令本次生成的 JUnit XML 路径，需要有已执行的测试")
     check.add_argument("--run", nargs=argparse.REMAINDER,
                        help="显式传入验证程序和参数；放在其他参数之后")
@@ -660,12 +664,16 @@ def main(argv=None, *, parser=None):
         return 0
     if args.cmd in ("context", "check") and args.limit < 0:
         ap.error("--limit 必须大于或等于 0")
-    if args.cmd == "search" and args.exact:
-        if args.content or args.field not in (None, "path", "basename"):
+    if args.cmd == "search":
+        if args.exact and (args.content or args.literal or args.field not in (None, "path", "basename")):
             ap.error("--exact 只支持 path 或 basename")
+        if args.literal and (args.field not in (None, "content") or not args.query.strip()):
+            ap.error("--literal 仅支持非空正文查询")
         if args.limit < 0:
             ap.error("--limit 必须大于或等于 0")
     if args.cmd == "check":
+        if args.task is not None and not args.task.strip():
+            ap.error("--task 需要测试关键词")
         if args.depth < 1:
             ap.error("--depth 必须大于或等于 1")
         if args.run == []:

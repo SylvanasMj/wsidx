@@ -181,6 +181,80 @@ class MaintainerInteraction(unittest.TestCase):
             _, rows, _ = run_cli(root, "check", "models.py")
             self.assertEqual(0, rows[0]["behavior_test_search"]["files_read"])
 
+    def test_task_checks_find_source_lines_inside_tests_without_promoting_lexical_matches(self):
+        with make_workspace() as scratch:
+            root = Path(scratch)
+            (root / "logic.py").write_text("value = 1\n")
+            source = (
+                'def test_comment():\n'
+                '    """groupby case_sensitive"""\n'
+                '    assert True  # groupby case_sensitive\n'
+                'def test_lookup():\n'
+                '    assert render("regroupby case_sensitive_other")\n'
+                'def test_signature(case_sensitive): assert render("groupby")\n'
+                'class TestTemplates:\n'
+                '    def test_options(self):\n'
+                '        template = compile_text("|groupby(\'city\', case_sensitive=True)")\n'
+                '        assert template.render()\n'
+                'async def test_async_options():\n'
+                '    assert await result.groupby(case_sensitive=True)\n'
+                'def test_two_calls():\n'
+                '    render("groupby"); render("case_sensitive")\n'
+                'def test_nested():\n'
+                '    def helper():\n'
+                '        """groupby case_sensitive"""\n'
+                '    assert helper() is None\n'
+            )
+            (root / "test_templates.py").write_text(source)
+            self.assertEqual(0, run_cli(root, "project", "enable", "--storage", "sqlite")[0])
+            code, rows, _ = run_cli(root, "check", "logic.py", "--task", "groupby case_sensitive")
+            self.assertEqual(0, code)
+            results = [r for r in rows if r.get("section") == "behavior-task"]
+            self.assertEqual([("TestTemplates.test_options", 8, 9), ("test_async_options", 11, 12)],
+                             [(r["function"], r["function_line"], r["line"]) for r in results])
+            for result in results:
+                self.assertEqual("candidate", result["verification_state"])
+                self.assertEqual("test_templates.py", result["path"])
+                self.assertEqual(source.splitlines()[result["line"] - 1].strip(), result["snippet"])
+            self.assertEqual("not-requested", rows[0]["test_execution"])
+            self.assertEqual(
+                {"terms": ["case_sensitive", "groupby"], "known": 2, "returned": 2, "parse_skipped": 0},
+                rows[0]["behavior_test_search"]["task"],
+            )
+
+            code, rows, stderr = run_cli(root, "panel", "ask", "check", ".:logic.py", "--limit", "1",
+                                         "--task", "groupby case_sensitive")
+            self.assertEqual(0, code, stderr)
+            records = [r["record"] for r in rows[1:] if r.get("section") == "reply"]
+            self.assertEqual([results[0]], [r for r in records if r.get("section") == "behavior-task"])
+            self.assertTrue(records[0]["truncated"])
+            self.assertEqual(1, records[0]["behavior_test_search"]["task"]["returned"])
+
+            _, graph, _ = run_cli(root, "check", "logic.py", "--graph-only")
+            self.assertEqual({"state": "not-requested"}, graph[0]["behavior_test_search"])
+            for flags in (("--task", "groupby", "--graph-only"), ("--task", "")):
+                with self.assertRaises(SystemExit) as error:
+                    run_cli(root, "check", "logic.py", *flags)
+                self.assertEqual(2, error.exception.code)
+            _, punctuation, _ = run_cli(root, "check", "logic.py", "--task", "!?")
+            self.assertEqual([], punctuation[0]["behavior_test_search"]["task"]["terms"])
+            self.assertEqual(0, punctuation[0]["behavior_test_search"]["files_read"])
+
+    def test_task_and_assertion_selection_read_the_test_once(self):
+        from wsidx_core.behavior_tests import find_behavior_tests
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            source = b'def test_result():\n    assert called("invoice-paid") == "groupby"\n'
+            (root / "test_result.py").write_bytes(source)
+            records = {"test_result.py": {}, "billing.py": {}}
+            with patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
+                rows, scope = find_behavior_tests(root, records, {b"invoice-paid"}, 5,
+                                                 entries={"billing.py": None}, named_entry=False, task="groupby")
+            self.assertEqual(1, opened.call_count)
+            self.assertEqual((1, len(source)), (scope["files_read"], scope["bytes_read"]))
+            self.assertEqual(["behavior-test", "behavior-task"], [r["section"] for r in rows])
+
 
     @unittest.skipUnless(os.name == "nt", "Windows process cwd")
     def test_deep_validation_reads_writes_and_counts_a_report_at_project_root(self):

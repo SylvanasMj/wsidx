@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from wsidx_core.freshness import brief_status
-from wsidx_core.graph import verified_python_import
+from wsidx_core.graph import reference_count, verified_python_import
 
 
 def first_hop_targets(panel, rows, *, brief=False):
@@ -26,7 +26,7 @@ _QUERY_FIELDS = (
     "artifact_version_ok", "relation_rules", "stale", "resolved", "ambiguous", "candidates", "edge_load_mode",
 )
 _ROW_FIELDS = {
-    "search": ("rec", "path", "kind", "match_state", "matched_by"),
+    "search": ("rec", "path", "kind", "match_state", "matched_by", "content_focus"),
     "refs": ("rec", "path", "to", "form", "line", "verification_state", "resolution", "ambiguous"),
 }
 
@@ -56,7 +56,10 @@ def compact_reply(command, snapshots, replies):
             meta[item["panel"]] = record
         elif record["rec"] in ("row", "row2"):
             fields = _ROW_FIELDS[command]
-            rows.append({**item, "record": {key: record[key] for key in fields if key in record}})
+            compact = {key: record[key] for key in fields if key in record}
+            if command == "refs":
+                compact.update(reference_count(record))
+            rows.append({**item, "record": compact})
         else:
             rows.append(item)
     return [compact_route(snapshot, meta.get(snapshot["panel"])) for snapshot in snapshots], rows
@@ -78,6 +81,8 @@ def reference_state(record):
 
 def content_location(row):
     """Deliver one navigation point; ranking can also match paths or indexed headings."""
+    if row.get("content_focus"):
+        return {"path": row["path"], **row["content_focus"]}
     match = next((m for m in row["matched_by"] if "content_line" in m), None)
     if match:
         return {"path": row["path"], "line": match["content_line"], "term": match["term"]}
@@ -109,7 +114,7 @@ def brief_reply(command, routes, replies, cross_state, *, content=False):
                 result["message"] = "当前面板索引未定位到目标，请先查找文件以确认所属面板和路径。"
             result["references"] = [
                 {"path": row["path"], "line": row["line"], "form": row["form"],
-                 **({"item": index} if expandable else {}), **reference_state(row)}
+                 **({"item": index} if expandable else {}), **reference_count(row), **reference_state(row)}
                 for index, row in enumerate(rows, 1)
             ]
         output.append(result)

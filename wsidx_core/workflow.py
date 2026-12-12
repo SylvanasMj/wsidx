@@ -12,7 +12,7 @@ from wsidx_core.contracts import ARTIFACT_VERSION
 from wsidx_core.filesystem_paths import display_path, long_path, workspace_path
 from wsidx_core.freshness import relation_rule_status, staleness_probe
 from wsidx_core.generation_store import current_index_dir, generation_id_at, index_read_scope, is_sqlite_index, read_manifest
-from wsidx_core.graph import related_paths
+from wsidx_core.graph import reference_count, related_import_hint, related_paths
 from wsidx_core.panel_access import PanelRequestError, PanelTree, assert_owned, ready_panel
 from wsidx_core.panel_views import first_hop_targets
 from wsidx_core.panels import is_basename_query, query_path, relative_path
@@ -224,6 +224,7 @@ def _impact_row(panel, path, distance, edge, status, proof=None):
     return {"panel": panel, "path": path, "distance": distance, "line": edge.get("line"), "form": edge.get("form"),
             **({"via": edge["to"]} if distance > 1 else {}),
             **({"item": proof} if proof is not None else {}),
+            **reference_count(edge), **({"import_hint": edge["import_hint"]} if "import_hint" in edge else {}),
             **({"test": True} if node_type_of(path)[0] == "test" else {}),
             **({"verification_state": edge.get("verification_state") or "unknown"}
                if edge.get("verification_state") != "verified" else {}),
@@ -316,10 +317,14 @@ def _scoped_impact(root, target, via, limit):
         target_status = live_check(directory, seed, seed_record)
         shown = []
         statuses = [target_status]
+        # The first row survives pagination because distance is the first sort key.
+        first = ordered[0][1] if ordered else None
+        snippet_pad = (meta.get("coverage") or {}).get("snippet_pad")
         for path, (distance, edge, _) in ordered:
             check = live_check(directory, path, record(path))
             statuses.append(check)
-            shown.append(_impact_row(panel.id, path, distance, edge, check,
+            evidence = {**edge, **related_import_hint(first, distance, edge, snippet_pad)}
+            shown.append(_impact_row(panel.id, path, distance, evidence, check,
                                      items.get(edge["form"]) if distance == 1 else None))
         stale = any(check.get("index_state") == "changed" or check["state"] == "missing" for check in statuses)
         issues = any(check["state"] in ("invalid-path", "missing", "syntax-error", "unreadable") for check in statuses)
@@ -329,8 +334,6 @@ def _scoped_impact(root, target, via, limit):
             route["baseline_integrity"] = status["baseline_integrity"]
         target_check = _check_status(target_status)
         # Every related path in this scoped traversal starts at this one branch.
-        # The first row survives pagination because distance is the first sort key.
-        first = ordered[0][1] if ordered else None
         if first and first[2]:
             first_hop = {"state": "verified-import", "line": first[1].get("line"),
                          "local_second_hops": total - 1}
