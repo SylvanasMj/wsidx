@@ -32,7 +32,7 @@ class SubmoduleTests(unittest.TestCase):
         for store in ("jsonl", "sqlite"):
             with self.subTest(store=store), make_workspace() as tmp:
                 root = Path(tmp)
-                self.fixture(root).write_text("from .rates import submit as submit\n")
+                self.fixture(root).write_text("http: object\n")
                 (root / "shipping/relative.py").write_text("from . import http\n")
                 self.call(root, "project", "enable", "--storage", store)
                 target = "shipping/http.py"
@@ -79,23 +79,39 @@ class SubmoduleTests(unittest.TestCase):
                 self.assertEqual([], change("def __getattr__(name): return name\n", "use.py", "other.py"))
                 self.assertEqual([("use.py", "candidate")],
                                  change("from .rates import submit\n", "use.py", "other.py"))
+                self.assertEqual([("use.py", "candidate")], change("http: object\n"))
+                self.assertEqual([("use.py", "candidate")], change("rates: object\nhttp: object\n"))
+                self.assertEqual([], change("http: object = 'preview'\n", "use.py"))
+                self.assertEqual([], change("http = 'preview'\nhttp: object\n"))
+                self.assertEqual([("use.py", "candidate")], change("http: object\n", "use.py"))
                 local = self.call(root, "refs", "shipping/http.py")[1:]
                 self.call(root, "project", "update", "--reconcile")
                 self.assertEqual(local, self.call(root, "refs", "shipping/http.py")[1:])
 
+    def test_bare_annotation_preserves_other_top_level_bindings(self):
+        for binding in ("import os as http", "from .rates import submit as http",
+                        "def http(): pass", "class http: pass", "http = None"):
+            with self.subTest(binding=binding):
+                self.assertEqual(["http"], python_imports.initializer_bindings(f"{binding}\nhttp: object\n"))
+                self.assertEqual(["http"], python_imports.initializer_bindings(f"http: object\n{binding}\n"))
+
     def test_older_python_rules_warn_before_refresh(self):
         with make_workspace() as tmp:
             root = Path(tmp)
-            self.fixture(root)
-            with patch.object(python_imports, "REVISION", PYTHON_IMPORT_REVISION - 1):
+            self.fixture(root).write_text("http: object\n")
+            with (patch.object(python_imports, "REVISION", PYTHON_IMPORT_REVISION - 1),
+                  patch.object(python_imports, "initializer_bindings", return_value=["http"])):
                 self.call(root, "project", "enable", "--storage", "sqlite")
             args = ("panel", "ask", "refs", ".:shipping/http.py", "--brief")
             old = self.call(root, *args)[0]["routes"][0]
             self.assertEqual("python-imports", old["relation_rules"]["module"])
+            self.assertEqual([], self.call(root, "refs", "shipping/http.py")[1:])
             blocked, = self.call(root, "project", "update", "use.py", code=2)
             self.assertEqual("reconcile-required", blocked["state"])
             self.assertEqual(old["generation_id"], self.call(root, *args)[0]["routes"][0]["generation_id"])
             self.call(root, "project", "update", "--reconcile")
             self.assertNotIn("relation_rules", self.call(root, *args)[0]["routes"][0])
+            _, candidate = self.call(root, "refs", "shipping/http.py")
+            self.assertEqual(("use.py", "candidate"), (candidate["path"], candidate["verification_state"]))
         disabled = {"analysis_profile": {"modules": {"python-imports": {"state": "disabled"}}}}
         self.assertEqual({}, relation_rule_status(disabled))

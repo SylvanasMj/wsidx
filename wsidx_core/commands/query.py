@@ -17,6 +17,14 @@ from wsidx_core.store import IndexView, incoming_edge_reader, index_dir, load_in
 from wsidx_core.workspace_scan import load_ignore, walk
 
 
+def _next_check(args, text, paths):
+    if getattr(args, "_pinned_index", None) is not None:
+        return {}  # The panel router combines visible source and test matches across panels.
+    from wsidx_core.check_views import suggest_check
+
+    return suggest_check(text, ((None, path) for path in paths))
+
+
 def cmd_find(args):
     idx = load_index(args, need_edges=False)
     if not idx:
@@ -50,6 +58,8 @@ def cmd_find(args):
     rows.sort(key=lambda x: (order.get(x[0], len(order)), -x[1]["size"]))
     total = len(rows)
     rows = rows[:args.limit]
+    if args.content:
+        content_diag.update(_next_check(args, args.word, (r["path"] for _, r in rows)))
     emit(cover(meta, "find", forms, len(rows),
                {"query": args.word, "kind_filter": args.kind, **content_diag}, total=total, man=man))
     if total > len(rows):
@@ -134,6 +144,8 @@ def cmd_search(args):
     candidates.sort(key=lambda x: x[0])
     total = len(candidates)
     shown = candidates[:args.limit]
+    if "content" in fields:
+        content_diag.update(_next_check(args, args.query, (r[3]["path"] for r in shown)))
     forms = ["content:body" if field == "content" else f"manifest:{field}" for field in fields]
     emit(cover(meta, "search", forms, len(shown), {
         "query": args.query, "terms": [x[0] for x in terms],

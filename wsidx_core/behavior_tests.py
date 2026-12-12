@@ -4,7 +4,7 @@ import ast
 import io
 import re
 import tokenize
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -18,6 +18,8 @@ _ARG_LITERAL = re.compile(rb"""(?=(["'])([\w./\\\x80-\xff -]+)\1)""")
 _TASK_WORD = re.compile(r"\w+")
 _TASK_TOKEN_TYPES = {tokenize.NAME, tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", -1)}
 _TASK_SNIPPET_CAP = 240
+_TASK_BODY_BASIS = "task-terms-in-python-test"
+_TASK_NAME_BASIS = "task-terms-in-python-test-name"
 _MAX_FILES = 64
 _MAX_BYTES = 1024 * 1024
 _RUNNERS = {"subprocess.run", "subprocess.check_output", "subprocess.check_call", "subprocess.call", "subprocess.Popen"}
@@ -279,14 +281,15 @@ def _task_functions(tree):
             yield None, node
 
 
-def _task_nodes(function):
+def _task_nodes(function, *, assertions=False):
     body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
     pending = list(reversed(body))
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
-        if isinstance(node, (ast.Call, ast.JoinedStr)) or _text(node) is not None:
+        if (isinstance(node, (ast.Call, ast.JoinedStr)) or _text(node) is not None
+                or (assertions and isinstance(node, ast.Assert))):
             yield node
         pending.extend(reversed(list(ast.iter_child_nodes(node))))
 
@@ -338,12 +341,78 @@ def _task_match(function, lines, windows, window_lines):
                 continue
             offset = max(0, left - min(40, _TASK_SNIPPET_CAP - (right - left)))
             source = lines[line - 1]
-            match = line, source[offset:offset + _TASK_SNIPPET_CAP].strip()
+            match = line, source[offset:offset + _TASK_SNIPPET_CAP].strip(), node
             break
     return match
 
 
-def _task_evidence(data, terms, *, path=None, detail_limit=None):
+def _context_line(lines, line):
+    return {"line": line, "snippet": lines[line - 1].strip()[:_TASK_SNIPPET_CAP]}
+
+
+def _task_statement_index(body, node):
+    return bisect_right(body, (node.lineno, node.col_offset), key=lambda stmt: (stmt.lineno, stmt.col_offset)) - 1
+
+
+def _following_assertions(body, index, lines):
+    """Show adjacent assertions on the result of a simple local assignment."""
+    statement = body[index]
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+        target = statement.targets[0]
+    elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        target = statement.target
+    else:
+        return []
+    if not isinstance(target, ast.Name):
+        return []
+    context = []
+    end = statement.end_lineno
+    for following in body[index + 1:index + 3]:
+        if following.lineno != end + 1:
+            break
+        operands = _assertion_args(following.value if isinstance(following, ast.Expr) else following)
+        if not any(isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id == target.id
+                   for operand in operands for node in ast.walk(operand)):
+            break
+        context.append(_context_line(lines, following.lineno))
+        end = following.end_lineno
+    return context
+
+
+def _task_context(function, node, lines, line):
+    if line < node.end_lineno:
+        following = _context_line(lines, line + 1)
+        if not following["snippet"].startswith("#") and _TASK_WORD.search(following["snippet"]):
+            return [following]
+    index = _task_statement_index(function.body, node)
+    if index >= 0 and line == function.body[index].end_lineno:
+        return _following_assertions(function.body, index, lines)
+    return []
+
+
+def _task_name_context(function, lines):
+    first_call = None
+    previous = None
+    for node in _task_nodes(function, assertions=True):
+        if node.lineno == function.lineno:
+            continue
+        if _assertion_args(node):
+            return [_context_line(lines, node.lineno)]
+        if not isinstance(node, ast.Call):
+            continue
+        if first_call is None:
+            first_call = node.lineno
+        index = _task_statement_index(function.body, node)
+        if index >= 0 and index != previous:
+            if context := _following_assertions(function.body, index, lines):
+                return [_context_line(lines, node.lineno), *context]
+            previous = index
+    return [_context_line(lines, first_call)] if first_call is not None else []
+
+
+def _task_evidence(data, terms, *, path=None, detail_limit=None, name_detail_limit=None):
+    if not terms:
+        return []
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
         source = data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
@@ -367,32 +436,44 @@ def _task_evidence(data, terms, *, path=None, detail_limit=None):
     for line, positions in words.items():
         if spans := list(_task_windows(lines[line - 1], positions, len(terms))):
             windows[line] = spans
-    if not windows:
-        return []
     window_lines = sorted(windows)
-    matches = []
+    name_terms = [(re.compile(rf"(?:^|_){re.escape(term)}(?:_|$)"), term.startswith("test_")) for term in terms]
+    matches, name_matches = [], []
     pytest = None
     for owner, function in _task_functions(tree):
         if match := _task_match(function, lines, windows, window_lines):
-            line, snippet = match
-            name = f"{owner.name}.{function.name}" if owner is not None else function.name
-            row = {"function": name, "function_line": function.lineno, "line": line, "snippet": snippet}
-            if path is not None and (detail_limit is None or len(matches) < detail_limit):
+            candidates, cap = matches, detail_limit
+            line, snippet, node = match
+            row = {"line": line, "snippet": snippet, "section": "behavior-task", "basis": _TASK_BODY_BASIS}
+        elif all(pattern.search(function.name if includes_prefix else function.name[5:])
+                 for pattern, includes_prefix in name_terms):
+            candidates, cap = name_matches, name_detail_limit
+            row = {**_context_line(lines, function.lineno), "section": "behavior-task-name", "basis": _TASK_NAME_BASIS}
+        else:
+            continue
+        row.update(function=f"{owner.name}.{function.name}" if owner is not None else function.name,
+                   function_line=function.lineno)
+        if cap is None or len(candidates) < cap:
+            context = (_task_context(function, node, lines, line) if match else
+                       _task_name_context(function, lines))
+            if context:
+                row["context"] = context
+            if path is not None:
                 if pytest is None:
                     from wsidx_core.pytest_nodes import PytestCandidates
 
                     pytest = PytestCandidates(tree, path)
                 row["pytest"] = pytest.for_definition(owner, function)
-            matches.append(row)
-    return matches
+        candidates.append(row)
+    return matches + name_matches
 
 
 def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry, task=None):
     scope = {"basis": "python-assertions", "files_read": 0, "bytes_read": 0, "known": 0, "linked": 0, "literal_only": 0,
              "scope": "indexed-python-test-paths", "skipped": 0}
     hits = []
-    task_hits = []
-    task_known = 0
+    task_hits, task_names = [], []
+    task_known = name_known = 0
     terms = set(_TASK_WORD.findall(task or ""))
     if task is not None:
         scope["task"] = {"terms": sorted(terms), "known": 0, "returned": 0, "parse_skipped": 0}
@@ -425,14 +506,21 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
             continue
         if terms:
             detail_limit = limit - len(task_hits)
-            candidates = _task_evidence(data, terms, path=path, detail_limit=detail_limit)
+            name_detail_limit = limit - len(task_names)
+            candidates = _task_evidence(data, terms, path=path, detail_limit=detail_limit,
+                                        name_detail_limit=name_detail_limit)
             if candidates is None:
                 scope["task"]["parse_skipped"] += 1
             else:
-                task_known += len(candidates)
-                task_hits.extend({"rec": "row", "section": "behavior-task", "verification_state": "candidate",
-                                  "path": path, "basis": "task-terms-in-python-test", **candidate}
-                                 for candidate in candidates[:detail_limit])
+                for candidate in candidates:
+                    if candidate["basis"] == _TASK_NAME_BASIS:
+                        name_known += 1
+                        selected = task_names
+                    else:
+                        task_known += 1
+                        selected = task_hits
+                    if len(selected) < limit:
+                        selected.append({"rec": "row", "verification_state": "candidate", "path": path, **candidate})
         if not check_assertions:
             continue
         evidence, launches = _evidence(data, contracts, entries, records)
@@ -451,9 +539,17 @@ def find_behavior_tests(root, records, contracts, limit, *, entries, named_entry
             row["section"] = "behavior-literal"
     scope.update(known=len(hits), linked=primary, literal_only=len(hits) - primary)
     if task is not None:
+        task_names = task_names[:limit - len(task_hits)]
+        task_known += name_known
+        task_hits.extend(task_names)
         scope["task"].update(known=task_known, returned=len(task_hits))
+        if name_known:
+            scope["task"].update(name_known=name_known, name_returned=len(task_names))
         if task_known > len(task_hits):
             scope["task"]["hint"] = "还有候选未显示。可提高 --limit，比较实际输入与断言。"
         elif terms and not task_known:
-            scope["task"]["hint"] = "仅查同一调用或字符串内的同一行。可减少关键词，或在测试面板搜索正文。"
+            scope["task"]["hint"] = (
+                "正文要求词出现在同一调用或字符串的同一行，名称候选要求词都落在同一个测试函数名。"
+                "可减少关键词，或在测试面板搜索正文。"
+            )
     return hits[:limit] + task_hits, scope

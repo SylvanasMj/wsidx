@@ -193,7 +193,7 @@ def cmd_schema(args):
               {"name": "find", "args": ["<词>", "--limit N", "--kind doc|code|binary|other", "--content"],
                "does": "默认查文件路径与摘要。--content 扩展至正文，--kind 可限定文件类别。"},
               {"name": "context", "args": ["--limit N"], "does": "列出项目的入口、配置与测试线索。"},
-              {"name": "check", "args": ["<路径>", "--limit N", "--task WORDS | --graph-only", "--run PROGRAM ..."],
+              {"name": "check", "args": ["<路径>", "--brief", "--limit N", "--task WORDS | --graph-only", "--run PROGRAM ..."],
                "does": "检查目标文件与关联测试，可执行指定的验证命令。"},
               {"name": "search", "args": ["<query>", "--all-terms", "--scope PATH", "--field F", "--content", "--literal", "--no-fuzzy", "--exact"],
                "does": "★ 只读 manifest 的 path/basename/head（正文需显式开启），返回 lexical candidate。"
@@ -533,14 +533,15 @@ def build_parser(*, include_panel=True, include_tune=True, include_project=True)
     context.add_argument("--brief", action="store_true", help="首先查看入口、测试及配置，每类最多三项")
     context.add_argument("--limit", type=int, default=10, help="每个区段最多显示多少条")
 
-    check = sub.add_parser("check", help="查看改动波及的调用方和测试，检查当前文件")
+    check = sub.add_parser("check", help="检查当前文件，选测用 check <路径> --task <源码短词或测试名> --brief")
     check.add_argument("paths", nargs="+", help="要检查的工作区文件路径")
+    check.add_argument("--brief", action="store_true", help="先看测试候选、关键行和检查范围，去掉此项可查看完整记录")
     check.add_argument("--depth", type=int, default=2, help="沿已解析的 Python 导入回查几跳")
     check.add_argument("--limit", type=int, default=50, help="最多列出和检查多少个关联文件")
     check.add_argument("--test-timeout", type=float, default=120, help="指定的验证命令可运行的秒数")
     selection = check.add_mutually_exclusive_group()
     selection.add_argument("--graph-only", action="store_true", help="仅按索引关系选测，省略断言字面量的有界搜索")
-    selection.add_argument("--task", help="额外找出同一行含这些词的 Python 测试函数候选")
+    selection.add_argument("--task", help="优先匹配调用或字符串的同一行，再按测试函数名查弱线索")
     check.add_argument("--junit-report", help="验证命令本次生成的 JUnit XML 路径，需要有已执行的测试")
     check.add_argument("--run", nargs=argparse.REMAINDER,
                        help="显式传入验证程序和参数；放在其他参数之后")

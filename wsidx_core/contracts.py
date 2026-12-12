@@ -6,7 +6,7 @@ outside this module. This module intentionally has no dependencies.
 
 SCHEMA = "wsidx.v1"
 REFERENCE_REVISION = 11
-PYTHON_IMPORT_REVISION = 10
+PYTHON_IMPORT_REVISION = 11
 SUBMODULE_CANDIDATE = "python-submodule-candidate"
 
 # On-disk index layout and generation publication contract.

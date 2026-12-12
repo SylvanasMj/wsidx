@@ -44,7 +44,11 @@ Windows 本地工作区的深目录可以沿用普通的 `--root` 路径写法�
 
 这项检查最多读取 64 份索引内测试、合计 1 MiB，单文件上限 128 KiB。读取量、略过数及命中数见 `behavior_test_search`。只按索引关系选测用 `--graph-only`。
 
-知道要检查的业务行为时，可以运行 `panel ask check '.:src/jinja2/filters.py' --task 'groupby case_sensitive'`。直接使用 `check` 也支持 `--task`。它在同一读取预算内查找模块顶层或类中直接定义的 Python `test_*` 函数，要求同一个调用或字符串的同一源码行出现所有完整词，区分大小写，保留下划线。每个函数最多给一条 `behavior-task` 候选。候选数量、解析跳过数和本次返回数见 `behavior_test_search.task`，`--limit` 单独限制这组候选。跨行写法、辅助函数和未扫描的文件可能漏掉。命中只说明词语出现，仍须检查真实输入和断言，尤其是省略参数时的默认行为。`--task` 与 `--graph-only` 互斥。
+选测可从 `panel ask check '.:src/jinja2/filters.py' --task 'groupby case_sensitive' --brief` 开始。直接使用 `check` 也支持 `--task` 和 `--brief`。正文搜索命中 Python 测试时，`next_check` 给出可直接执行的参数，优先选用可见的同名实现文件，否则从命中的测试文件开始。搜索本身不会启动检查。
+
+选测会在同一读取预算内查找模块顶层或类中直接定义的 Python `test_*` 函数。优先找同一调用或字符串内同一行的全部完整词，区分大小写。只有函数名匹配时，按下划线分词并给出较弱的名称线索。例如 `compatible_operator` 能找到 `test_contains_with_compatible_operator`。每个函数最多返回一次，同一面板先列正文命中，再用剩余名额列名称命中。`--task` 与 `--graph-only` 互斥。
+
+在简报的 `routes` 和 `related_panels` 中查看各面板的 `task_tests`。直查时位于顶层。`match` 区分 `call-or-string` 和 `name-only`，`context` 按需补充相邻字符串、调用或断言，`scan.task` 给出命中、返回和解析跳过数量。简报保留覆盖、变动、截断和检查异常的提示。有任务命中时会收起普通关联路径等细节。去掉 `--brief` 会按当前状态重新检查，完整记录中对应区段为 `behavior-task` 和 `behavior-task-name`，统计见 `behavior_test_search.task`。两种输出的检查范围相同。跨行写法、辅助函数和未扫描的文件可能漏掉。关键词命中不能证明覆盖，仍须确认输入和断言。
 
 `function` 和 `function_line` 指向定义，`line` 指向命中行。`pytest.nodes` 按默认命名习惯给出可能执行该定义的测试入口，支持同文件内简单的单继承，每个定义最多展示 5 个入口。基类里的一个方法可能对应多个子类。跨文件继承、自定义收集规则等情况可能没有建议。wsidx 不导入测试，入口标记为 `unverified`。在信任的项目中，可从对应面板目录运行 `python -m pytest --collect-only -q "<nodeid>"` 确认入口，收集过程会加载项目代码和插件。
 
@@ -92,6 +96,8 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 已有面板索引可直接读取。要补入字面量动态导入的证据，运行源文件所属子面板的 `panel maintain`。它会根据分析版本按需重建。
 
 源码和测试分在两个面板时，测试可能导入包入口，再由入口导出要改的模块。运行 `panel ask check` 后，如果直接跨面板候选为零，可在首条记录的 `routes[].cross_from_first_hops` 查看本页已有证据的第一跳。例如查 Click 的 `src:formatting.py` 时，可沿 `src:__init__.py` 继续。在同一总面板执行提示里的 `command` 参数，才会读取这一步的跨面板候选。打开候选的来源行和测试断言，可以进一步判断该跑哪一项。
+
+若相关面板覆盖不完整，`incomplete_panels` 提示可能漏掉的范围，`unscanned_test_panels` 标出本次未扫描测试正文的面板。当前面板已确认的第一跳仍可追查。指定任务词时，`check_commands` 给出前三个第一跳的选测参数。它们会按调用时的工作区重新检查。需要固定原代际展开时用 `command`。
 
 查 Python 动态导入时，工具会核对调用处的名字绑定。先用 `load("fee_rules")` 导入、后把 `load` 改成预览函数，两处调用可区分。分支、延迟执行或运行时替换都可能使绑定无法静态确认，遇到零引用仍应核对源码。
 

@@ -252,17 +252,23 @@ def cmd_check(args):
     task_search = selection.get("task", {})
     if task_search.get("terms"):
         forms.append("live-python-test-task-terms")
-    emit(cover(meta, "check", forms,
-               len(rows), {
-                   "issue_count": issue_count, "depth": args.depth,
-                   "related_known": len(related), "validation_state": validation["state"] if validation else "not-requested",
-                   "test_execution": validation["test_evidence"]["state"] if validation else "not-requested",
-                   "related_tests_known": sum(node_type_of(path)[0] == "test" for path in related),
-                   "graph_basis": "indexed-generation",
-                   "behavior_test_search": selection, "test_selection": "first-pass",
-                   "graph_access": graph_access,
-               }, total=len(inputs) + len(related) + selection.get("known", 0) + task_search.get("known", 0)
-               + (validation is not None), man=manifest))
+    total = (len(inputs) + len(related) + selection.get("known", 0)
+             + task_search.get("known", 0) + (validation is not None))
+    header = cover(meta, "check", forms, len(rows), {
+        "issue_count": issue_count, "depth": args.depth, "related_known": len(related),
+        "validation_state": validation["state"] if validation else "not-requested",
+        "test_execution": validation["test_evidence"]["state"] if validation else "not-requested",
+        "related_tests_known": sum(node_type_of(path)[0] == "test" for path in related),
+        "graph_basis": "indexed-generation", "graph_access": graph_access,
+        "behavior_test_search": selection, "test_selection": "first-pass",
+    }, total=total, man=manifest)
+    if getattr(args, "brief", False):
+        from wsidx_core.check_views import check_summary
+
+        emit({"rec": "meta", "cmd": "check", "format": "brief", "generation": header["generation"],
+              **check_summary(header, rows)})
+        return 5 if issue_count else 0
+    emit(header)
     for row in rows:
         emit(row)
     return 5 if issue_count else 0

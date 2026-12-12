@@ -182,33 +182,38 @@ def _declared_roots(tree, path):
 
 
 def initializer_bindings(text):
-    """JSON-safe summary: True for passive, False for opaque, otherwise names bound at package scope."""
+    """Return True for passive, False for opaque, or a list of known package bindings."""
     if text is None:
         return False
     tree, error = parse_source(text, "__init__.py")
     if error:
         return False
     bound = set()
+    passive = True
     for node in tree.body:
         if isinstance(node, ast.Pass) or (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
                                           and isinstance(node.value.value, str)):
             continue
+        passive = False
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             bound.add(node.name)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 bound.add(alias.asname or alias.name.partition(".")[0])
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
                 if not isinstance(target, ast.Name):
                     return False
-                bound.add(target.id)
+            # A bare annotation can run code but does not assign the annotated name.
+            if node.value is not None:
+                bound.update(target.id for target in targets)
         else:
             # Conditional exports, globals() mutations etc. need runtime evidence.
             return False
     if "*" in bound or "__getattr__" in bound:
         return False
-    return sorted(bound) if bound else True
+    return True if passive else sorted(bound)
 
 
 def read_imports(text, path, files, initializer, panel_anchors=False, root_package="", namespace_package="",
@@ -324,7 +329,7 @@ def read_imports(text, path, files, initializer, panel_anchors=False, root_packa
                 if paths and package_init:
                     bound = initializer(package_init)
                     if bound is not True:
-                        if not bound or alias.name in bound:
+                        if bound is False or alias.name in bound:
                             continue
                         form = SUBMODULE_CANDIDATE
                 add(alias, paths, IMPORT_NAME, form=form, external=f"{external}.{alias.name}"
