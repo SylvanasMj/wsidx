@@ -124,15 +124,11 @@ def cmd_search(args):
         if args.kind and record.get("kind") != args.kind:
             continue
         values = _search_field_values(record, fields, meta.root, modules, content_diag)
-        text = values.get("content", "")
         matched, coverage, tier, score = match_fields(terms, values, literal=literal, fuzzy=not args.no_fuzzy)
         if not matched or (args.all_terms and len(matched) != len(terms)):
             continue
-        joint = None
-        if text and record.get("ext") not in CONTENT_MODULES:
-            joint = locate_content(text, args.query, matched, len(terms), frequency)
-        # A partial tier tuple used to sort before its longer, more complete prefix.
-        proximity = 2 if joint is None else int("same_line" in joint)
+        text = None if record.get("ext") in CONTENT_MODULES else values.get("content")
+        proximity, joint = locate_content(text, args.query, matched, len(terms), frequency)
         rank = (-coverage, proximity, tier, -score, path_norm, record["path"])
         candidates.append((rank, score, matched, record, joint))
     candidates.sort(key=lambda x: x[0])

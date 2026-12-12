@@ -77,7 +77,7 @@ foreach ($directory in @($project, "$project\backend", "$project\backend\login",
 
 | 已知的信息 | 用法与范围 |
 | --- | --- |
-| 几个线索 | `panel ask search 'groupby case_sensitive' --content --brief` 保留只命中部分词的候选，优先覆盖更多不同词的非模糊命中。在覆盖相同时，优先连续原文，其次是同一行命中。另一个词也在此行时见 `same_line`。词分散时优先指向出现文件较少的词。单词查询仍指向首次逐字命中，可能是调用或注释。 |
+| 几个线索 | `panel ask search 'groupby case_sensitive' --content --brief` 保留只命中部分词的候选，优先覆盖更多不同词的非模糊命中。覆盖相同时优先连续原文，其中完整词优先于长词的一部分（`partial_word`），其次是同一行命中（`same_line`）。词分散时优先指向出现文件较少的词。单词查询仍指向首次逐字命中，可能是调用或注释。 |
 | 所有词都需要 | 加 `--all-terms` 要求所有词在同一文件命中，可以分散于不同字段和行，保留原有模糊匹配。独立 `search` 也接受旧写法 `--all`。面板命令的 `--all` 始终选择所有面板，可和 `--all-terms` 一起使用。 |
 | 连续原文 | `panel ask search 'def sync_do_groupby' --literal --brief` 只查正文，区分大小写和空格，每个文件只取首次出现。也可用独立 `search --literal`。仍受面板清单和读取上限约束。MCP 的 `workspace_workflow(search="literal", query="def sync_do_groupby")` 直接搜索工作树，忽略规则和范围可能不同。 |
 
@@ -189,7 +189,7 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 
 需要查看某处原文时，从 `supplement.reference_page` 取 `target` 和 `generation_id`，从该引用或直接影响项取 `item`，调用 `expand_evidence`。可再给 `occurrence` 只读一个位置。间接影响项的 `via` 指出应该进一步核对的中间文件。
 
-同一关系有多处引用时，简报用 `count` 给出总数，`line` 仍为代表行。两跳 Python 导入在已有片段内能匹配到名称时，会给出 `import_hint`，包含候选名称、行号和出现序号。查看它时先查中间文件 `面板:via` 的引用简报，确认代际与原影响页一致，按下游文件路径和关系类型取得该简报的 `item`，再用 `import_hint.occurrence` 展开。导入别名可能被重新赋值，名称匹配只用于导航。片段截断、缺失或无法解析时可能没有提示。
+同一关系有多处引用时，简报用 `count` 给出总数，`line` 仍为代表行。两跳 Python 导入在已有片段内能匹配到名称时，会给出 `import_hint`，包含候选名称、行号和出现序号。查看它时先查中间文件 `面板:via` 的引用简报，确认代际与原影响页一致，按下游文件路径和关系类型取得该简报的 `item`，再用 `import_hint.occurrence` 展开。名称可能只在函数内有效，也可能被重新赋值，名称匹配只用于导航。片段截断、缺失或无法解析时可能没有提示。
 
 #### MCP 查询缓存
 

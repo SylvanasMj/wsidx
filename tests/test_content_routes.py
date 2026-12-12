@@ -45,6 +45,20 @@ class ContentRouteTests(unittest.TestCase):
                 reverse, = self.cli(root, "panel", "ask", "search", "tally def", "--content", "--brief")
                 self.assertEqual({"c.py", "z.py"}, {m["path"] for m in reverse["routes"][0]["matches"][:2]})
 
+    def test_phrase_boundary_breaks_ties_without_hiding_prefixes(self):
+        with make_workspace() as temp:
+            root = Path(temp)
+            (root / "a.py").write_text("def compute_tax(): pass\n")
+            (root / "z.py").write_text("def compute2(): pass\ndef compute(): pass\n")
+            self.cli(root, "project", "enable", "--storage", "sqlite")
+            args = ("panel", "ask", "search", "def compute", "--brief")
+            found, = self.cli(root, *args, "--content")
+            first, second = found["routes"][0]["matches"]
+            self.assertEqual({"path": "z.py", "line": 2, "term": "def compute"}, first)
+            self.assertEqual(("a.py", 1, True), (second["path"], second["line"], second["partial_word"]))
+            verbatim, = self.cli(root, *args, "--literal")
+            self.assertEqual([1, 1], [match["line"] for match in verbatim["routes"][0]["matches"]])
+
     def test_literal_and_all_terms_are_independent_of_panel_scope(self):
         with make_workspace() as temp:
             root = Path(temp)

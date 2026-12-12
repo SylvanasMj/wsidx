@@ -255,6 +255,25 @@ class MaintainerInteraction(unittest.TestCase):
             self.assertEqual((1, len(source)), (scope["files_read"], scope["bytes_read"]))
             self.assertEqual(["behavior-test", "behavior-task"], [r["section"] for r in rows])
 
+    def test_task_search_uses_compact_windows_on_long_lines(self):
+        from wsidx_core.behavior_tests import _task_evidence
+
+        cases = [
+            ('def test_many():\n    ' + '; '.join(['f("groupby")'] * 4000 + ['f("case_sensitive")']), []),
+            ('def test_repeated():\n    compile_text("|groupby ' + 'X' * 245
+             + ' |groupby(case_sensitive=True)")', ["test_repeated"]),
+            ('def test_unicode():\n    ' + '\u00e9' * 50
+             + ' = None; compile_text("groupby(case_sensitive=True)")', ["test_unicode"]),
+        ]
+        for source, expected in cases:
+            with self.subTest(test=source.splitlines()[0]):
+                rows = _task_evidence(source.encode("utf-8"), {"groupby", "case_sensitive"})
+                self.assertEqual(expected, [row["function"] for row in rows])
+                for row in rows:
+                    self.assertEqual(2, row["line"])
+                    self.assertIn("groupby(case_sensitive=True)", row["snippet"])
+                    self.assertLessEqual(len(row["snippet"]), 240)
+
 
     @unittest.skipUnless(os.name == "nt", "Windows process cwd")
     def test_deep_validation_reads_writes_and_counts_a_report_at_project_root(self):

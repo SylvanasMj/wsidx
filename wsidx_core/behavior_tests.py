@@ -4,7 +4,8 @@ import ast
 import io
 import re
 import tokenize
-from collections import defaultdict
+from bisect import bisect_left
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from wsidx_core.content_profile import node_type_of
@@ -290,29 +291,50 @@ def _task_nodes(function):
         pending.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
-def _task_match(function, lines, words, terms):
+def _task_windows(source, words, term_count):
+    """Yield the minimal complete windows in increasing start and end order."""
+    counts = Counter()
+    first = 0
+    previous_left = previous_right = left_byte = right_byte = 0
+    for term, _, right in words:
+        counts[term] += 1
+        if len(counts) != term_count:
+            continue
+        first_term, left, _ = words[first]
+        while counts[first_term] > 1:
+            counts[first_term] -= 1
+            first += 1
+            first_term, left, _ = words[first]
+        del counts[first_term]
+        first += 1
+        if right - left > _TASK_SNIPPET_CAP:
+            continue
+        # AST columns count UTF-8 bytes. Encode each traversed part of the line once per boundary.
+        left_byte += len(source[previous_left:left].encode("utf-8"))
+        right_byte += len(source[previous_right:right].encode("utf-8"))
+        previous_left, previous_right = left, right
+        yield left_byte, right_byte, left, right
+
+
+def _task_match(function, lines, windows, window_lines):
     match = None
     for node in _task_nodes(function):
         stop = min(node.end_lineno + 1, match[0]) if match else node.end_lineno + 1
-        for line in range(node.lineno, stop):
-            if line not in words:
+        start_index = bisect_left(window_lines, node.lineno)
+        stop_index = bisect_left(window_lines, stop)
+        for line_index in range(start_index, stop_index):
+            line = window_lines[line_index]
+            candidates = windows[line]
+            start_column = node.col_offset if line == node.lineno else 0
+            # A later window also ends later, so only the first viable start can help.
+            index = bisect_left(candidates, start_column, key=lambda window: window[0])
+            if index == len(candidates):
                 continue
-            source = lines[line - 1]
-            # tokenize columns count characters. AST columns count UTF-8 bytes.
-            raw = source.encode("utf-8")
-            start_column = len(raw[:node.col_offset].decode("utf-8")) if line == node.lineno else 0
-            end_column = len(raw[:node.end_col_offset].decode("utf-8")) if line == node.end_lineno else len(source)
-            spans = {}
-            for word, start, end in words[line]:
-                if start >= start_column and end <= end_column:
-                    spans.setdefault(word, (start, end))
-            if len(spans) != len(terms):
-                continue
-            left = min(start for start, _ in spans.values())
-            right = max(end for _, end in spans.values())
-            if right - left > _TASK_SNIPPET_CAP:
+            _, end_column, left, right = candidates[index]
+            if line == node.end_lineno and end_column > node.end_col_offset:
                 continue
             offset = max(0, left - min(40, _TASK_SNIPPET_CAP - (right - left)))
+            source = lines[line - 1]
             match = line, source[offset:offset + _TASK_SNIPPET_CAP].strip()
             break
     return match
@@ -325,21 +347,29 @@ def _task_evidence(data, terms):
         if any(term not in source for term in terms):
             return []
         tree = ast.parse(source)
+        lines = source.split("\n")
         words = defaultdict(list)
         for token in tokenize.generate_tokens(io.StringIO(source).readline):
             if token.type in _TASK_TOKEN_TYPES:
-                for line, fragment in enumerate(token.string.split("\n"), token.start[0]):
-                    offset = token.start[1] if line == token.start[0] else 0
-                    for word in _TASK_WORD.finditer(fragment):
+                for line in range(token.start[0], token.end[0] + 1):
+                    start = token.start[1] if line == token.start[0] else 0
+                    end = token.end[1] if line == token.end[0] else len(lines[line - 1])
+                    for word in _TASK_WORD.finditer(lines[line - 1], start, end):
                         if word[0] in terms:
-                            words[line].append((word[0], offset + word.start(), offset + word.end()))
+                            words[line].append((word[0], word.start(), word.end()))
     except (SyntaxError, ValueError, RecursionError, tokenize.TokenError, LookupError):
         return None
 
-    lines = source.split("\n")
+    windows = {}
+    for line, positions in words.items():
+        if spans := list(_task_windows(lines[line - 1], positions, len(terms))):
+            windows[line] = spans
+    if not windows:
+        return []
+    window_lines = sorted(windows)
     matches = []
     for name, function in _task_functions(tree):
-        if match := _task_match(function, lines, words, terms):
+        if match := _task_match(function, lines, windows, window_lines):
             line, snippet = match
             matches.append({"function": name, "function_line": function.lineno, "line": line,
                             "snippet": snippet})

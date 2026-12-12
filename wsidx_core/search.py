@@ -54,7 +54,11 @@ def first_literal_line(text, literal):
     """Report a physical line only for an exact spelling in the same decoded source."""
     offset = text.find(literal)
     if offset >= 0:
-        return 1 + text.count("\n", 0, offset) + text.count("\r", 0, offset) - text.count("\r\n", 0, offset)
+        return _line_at(text, offset)
+
+
+def _line_at(text, offset):
+    return 1 + text.count("\n", 0, offset) + text.count("\r", 0, offset) - text.count("\r\n", 0, offset)
 
 
 def search_variants(values):
@@ -126,26 +130,34 @@ def match_fields(terms, values, *, literal, fuzzy):
 
 
 def locate_content(text, query, matched, term_count, frequency):
-    """Keep individual first occurrences intact; prefer a joint source line for navigation."""
+    """Rank whole phrases, partial phrases, same-line terms, then scattered or missing text."""
+    if not text:
+        return 3, None
     for hit in matched:
         line = first_literal_line(text, hit["term"])
         if line is not None:
             hit["content_line"] = line
     if term_count < 2:
-        return None
+        return 3, None
     words = {hit["term"] for hit in matched if "content_line" in hit}
     frequency.update(words)
     if len(matched) < term_count or any("content_line" not in hit for hit in matched):
-        return None
-    line = None if "\n" in query or "\r" in query else first_literal_line(text, query)
-    if line is not None:
-        return {"term": query, "line": line}
+        return 3, None
+    if "\n" not in query and "\r" not in query and query in text:
+        # "def compute" inside "def compute_tax" remains a hit, but the whole name wins.
+        left = r"(?<!\w)" if re.match(r"\w", query[0]) else ""
+        right = r"(?!\w)" if re.match(r"\w", query[-1]) else ""
+        whole = re.search(left + re.escape(query) + right, text)
+        if whole:
+            return 0, {"term": query, "line": _line_at(text, whole.start())}
+        return 1, {"term": query, "line": first_literal_line(text, query), "partial_word": True}
     # Count only physical line endings, just like first_literal_line.
     words = sorted(words, key=lambda word: (-len(word), word))
     first, *others = words
     for number, source in enumerate(io.StringIO(text, newline=None), 1):
         if first in source and all(word in source for word in others):
-            return {"term": first, "same_line": others, "line": number}
+            return 2, {"term": first, "same_line": others, "line": number}
+    return 3, None
 
 
 def content_focus(matched, frequency):
