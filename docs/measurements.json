@@ -1,0 +1,540 @@
+{
+  "wsidx": "1f67770f28cb7cec6309c0e9b35384fcb17e371a",
+  "environment": "Windows 11, 2 x Xeon E5-2670, 32 logical processors, 64 GiB RAM, Python 3.14.8, rg 15.2.0",
+  "django_runs": [
+    {
+      "django": "141e791f48592011b0f38fb30d44291e3ce74ee0",
+      "python": "3.14.8",
+      "rg": "ripgrep 15.2.0",
+      "sqlite": {
+        "tracked": 6995,
+        "skipped_python": [
+          "tests/test_runner_apps/tagged/tests_syntax_error.py"
+        ],
+        "build_s": 25.781,
+        "bytes": 2809856
+      },
+      "wsidx": {
+        "build_s": 70.482,
+        "bytes": 120541184,
+        "files": 6995,
+        "cache": "off",
+        "baseline": "incomplete",
+        "read_errors": 2630,
+        "sample_paths": [
+          "django/conf/locale/af/LC_MESSAGES/django.mo",
+          "django/conf/locale/ar/LC_MESSAGES/django.mo",
+          "django/conf/locale/ar_DZ/LC_MESSAGES/django.mo",
+          "django/conf/locale/ast/LC_MESSAGES/django.mo",
+          "django/conf/locale/az/LC_MESSAGES/django.mo",
+          "django/conf/locale/be/LC_MESSAGES/django.mo",
+          "django/conf/locale/bg/LC_MESSAGES/django.mo",
+          "django/conf/locale/bn/LC_MESSAGES/django.mo",
+          "django/conf/locale/br/LC_MESSAGES/django.mo",
+          "django/conf/locale/bs/LC_MESSAGES/django.mo",
+          "django/conf/locale/ca/LC_MESSAGES/django.mo",
+          "django/conf/locale/ckb/LC_MESSAGES/django.mo",
+          "django/conf/locale/cs/LC_MESSAGES/django.mo",
+          "django/conf/locale/cy/LC_MESSAGES/django.mo",
+          "django/conf/locale/da/LC_MESSAGES/django.mo",
+          "django/conf/locale/de/LC_MESSAGES/django.mo",
+          "django/conf/locale/dsb/LC_MESSAGES/django.mo",
+          "django/conf/locale/el/LC_MESSAGES/django.mo",
+          "django/conf/locale/en/LC_MESSAGES/django.mo",
+          "django/conf/locale/en_AU/LC_MESSAGES/django.mo"
+        ]
+      },
+      "path": {
+        "facts": "django/utils/text.py",
+        "ms": {
+          "traditional": [0.0821, 0.0622, 0.0527, 0.0626, 0.0617, 0.0524, 0.0706, 0.0624, 0.0526],
+          "sqlite": [0.1259, 0.0826, 0.0707, 0.0864, 0.0799, 0.0707, 0.0945, 0.094, 0.0713],
+          "wsidx": [3.895, 3.3119, 3.3492, 3.4473, 3.3526, 3.1223, 3.2154, 3.3607, 3.0613]
+        },
+        "median_ms": {
+          "traditional": 0.0622,
+          "sqlite": 0.0826,
+          "wsidx": 3.3492
+        }
+      },
+      "names": {
+        "facts": [
+          "django/db/models/functions/text.py",
+          "django/utils/text.py"
+        ],
+        "ms": {
+          "traditional": [71.9578, 70.1175, 72.1395, 69.3688, 70.5022, 70.246, 69.0257, 71.2211, 70.1729],
+          "sqlite": [0.1265, 0.2569, 0.1996, 0.1325, 0.2554, 0.1835, 0.1168, 0.2376, 0.2026],
+          "wsidx": [19.8254, 21.4985, 22.2878, 19.9607, 22.4343, 21.4249, 18.7451, 22.7049, 22.325]
+        },
+        "median_ms": {
+          "traditional": 70.246,
+          "sqlite": 0.1996,
+          "wsidx": 21.4985
+        }
+      },
+      "impact": {
+        "facts": [
+          [
+            1,
+            "django/utils/text.py",
+            "django/core/files/storage/base.py",
+            8
+          ],
+          [
+            2,
+            "django/core/files/storage/base.py",
+            "django/core/files/storage/__init__.py",
+            4
+          ],
+          [
+            2,
+            "django/core/files/storage/base.py",
+            "django/core/files/storage/filesystem.py",
+            14
+          ],
+          [
+            2,
+            "django/core/files/storage/base.py",
+            "django/core/files/storage/memory.py",
+            21
+          ]
+        ],
+        "ms": {
+          "traditional": [357.192, 350.5416, 358.217, 366.7098, 354.5042, 348.6555, 358.6255, 356.6404, 354.8805],
+          "sqlite": [0.2146, 0.2012, 0.1892, 0.1809, 0.2019, 0.2563, 0.1685, 0.1733, 0.1885],
+          "wsidx": [36.6153, 37.0901, 38.1279, 37.6568, 38.512, 36.2854, 36.9665, 37.4216, 36.7911],
+          "prefilter": [166.3977, 167.5099, 167.6937, 171.914, 170.2991, 168.2325, 175.7257, 169.1602, 176.6172]
+        },
+        "median_ms": {
+          "traditional": 356.6404,
+          "sqlite": 0.1892,
+          "wsidx": 37.0901,
+          "prefilter": 169.1602
+        }
+      },
+      "line": {
+        "facts": [
+          "django/core/files/storage/base.py",
+          8,
+          "from django.utils.text import get_valid_filename"
+        ],
+        "ms": {
+          "traditional": [0.3176, 0.3757, 0.2215, 0.3108, 0.2775, 0.2197, 0.2729, 0.2957, 0.2264],
+          "sqlite": [0.1332, 0.1283, 0.0876, 0.0983, 0.122, 0.086, 0.0945, 0.118, 0.0881],
+          "wsidx": [16.9295, 16.4417, 17.0587, 19.291, 17.5756, 16.0045, 16.5728, 17.3894, 16.1414]
+        },
+        "median_ms": {
+          "traditional": 0.2775,
+          "sqlite": 0.0983,
+          "wsidx": 16.9295
+        }
+      },
+      "one_addition": {
+        "update_s": 1.155,
+        "added": "tests/file_storage/test_wsidx_probe.py",
+        "source_reads": [
+          "tests/file_storage/test_wsidx_probe.py"
+        ]
+      }
+    },
+    {
+      "django": "141e791f48592011b0f38fb30d44291e3ce74ee0",
+      "python": "3.14.8",
+      "rg": "ripgrep 15.2.0",
+      "sqlite": {
+        "tracked": 6995,
+        "skipped_python": [
+          "tests/test_runner_apps/tagged/tests_syntax_error.py"
+        ],
+        "build_s": 27.399,
+        "bytes": 2809856
+      },
+      "wsidx": {
+        "build_s": 70.619,
+        "bytes": 120541184,
+        "files": 6995,
+        "cache": "off",
+        "baseline": "incomplete",
+        "read_errors": 2630,
+        "sample_paths": [
+          "django/conf/locale/af/LC_MESSAGES/django.mo",
+          "django/conf/locale/ar/LC_MESSAGES/django.mo",
+          "django/conf/locale/ar_DZ/LC_MESSAGES/django.mo",
+          "django/conf/locale/ast/LC_MESSAGES/django.mo",
+          "django/conf/locale/az/LC_MESSAGES/django.mo",
+          "django/conf/locale/be/LC_MESSAGES/django.mo",
+          "django/conf/locale/bg/LC_MESSAGES/django.mo",
+          "django/conf/locale/bn/LC_MESSAGES/django.mo",
+          "django/conf/locale/br/LC_MESSAGES/django.mo",
+          "django/conf/locale/bs/LC_MESSAGES/django.mo",
+          "django/conf/locale/ca/LC_MESSAGES/django.mo",
+          "django/conf/locale/ckb/LC_MESSAGES/django.mo",
+          "django/conf/locale/cs/LC_MESSAGES/django.mo",
+          "django/conf/locale/cy/LC_MESSAGES/django.mo",
+          "django/conf/locale/da/LC_MESSAGES/django.mo",
+          "django/conf/locale/de/LC_MESSAGES/django.mo",
+          "django/conf/locale/dsb/LC_MESSAGES/django.mo",
+          "django/conf/locale/el/LC_MESSAGES/django.mo",
+          "django/conf/locale/en/LC_MESSAGES/django.mo",
+          "django/conf/locale/en_AU/LC_MESSAGES/django.mo"
+        ]
+      },
+      "path": {
+        "facts": "django/utils/text.py",
+        "ms": {
+          "traditional": [0.0676, 0.0638, 0.0535, 0.064, 0.0642, 0.0522, 0.0633, 0.0642, 0.0524],
+          "sqlite": [0.0905, 0.0816, 0.0782, 0.0881, 0.0867, 0.0694, 0.0876, 0.0811, 0.07],
+          "wsidx": [3.2071, 3.2901, 3.3224, 3.381, 3.2775, 3.2357, 3.0875, 3.5693, 3.1226]
+        },
+        "median_ms": {
+          "traditional": 0.0638,
+          "sqlite": 0.0816,
+          "wsidx": 3.2775
+        }
+      },
+      "names": {
+        "facts": [
+          "django/db/models/functions/text.py",
+          "django/utils/text.py"
+        ],
+        "ms": {
+          "traditional": [68.7758, 69.9175, 66.7716, 70.9959, 65.927, 69.8332, 69.9996, 67.646, 67.1909],
+          "sqlite": [0.1222, 0.1462, 0.1305, 0.0926, 0.1581, 0.143, 0.1209, 0.1346, 0.145],
+          "wsidx": [18.6386, 21.3402, 23.1872, 18.6731, 20.6155, 23.5914, 18.3978, 21.1836, 21.2551]
+        },
+        "median_ms": {
+          "traditional": 68.7758,
+          "sqlite": 0.1346,
+          "wsidx": 21.1836
+        }
+      },
+      "impact": {
+        "facts": [
+          [
+            1,
+            "django/utils/text.py",
+            "django/core/files/storage/base.py",
+            8
+          ],
+          [
+            2,
+            "django/core/files/storage/base.py",
+            "django/core/files/storage/__init__.py",
+            4
+          ],
+          [
+            2,
+            "django/core/files/storage/base.py",
+            "django/core/files/storage/filesystem.py",
+            14
+          ],
+          [
+            2,
+            "django/core/files/storage/base.py",
+            "django/core/files/storage/memory.py",
+            21
+          ]
+        ],
+        "ms": {
+          "traditional": [359.0576, 348.2195, 358.8228, 357.798, 362.8606, 359.0688, 361.2324, 355.1523, 351.1942],
+          "sqlite": [0.1567, 0.1549, 0.2082, 0.185, 0.2026, 0.1689, 0.1836, 0.1568, 0.1525],
+          "wsidx": [37.014, 35.9259, 37.2175, 38.1261, 35.8148, 36.3111, 37.5371, 39.2427, 37.7521],
+          "prefilter": [172.2054, 171.6567, 170.4799, 169.5937, 172.4766, 172.4966, 173.2311, 167.0465, 167.0648]
+        },
+        "median_ms": {
+          "traditional": 358.8228,
+          "sqlite": 0.1689,
+          "wsidx": 37.2175,
+          "prefilter": 171.6567
+        }
+      },
+      "line": {
+        "facts": [
+          "django/core/files/storage/base.py",
+          8,
+          "from django.utils.text import get_valid_filename"
+        ],
+        "ms": {
+          "traditional": [0.3147, 0.2909, 0.2641, 0.4354, 0.3384, 0.2496, 0.4151, 0.2975, 0.2294],
+          "sqlite": [0.0982, 0.1276, 0.0869, 0.1363, 0.1377, 0.0817, 0.1852, 0.1231, 0.0839],
+          "wsidx": [17.6849, 17.6866, 17.9579, 17.2695, 16.3889, 17.9734, 17.891, 17.055, 18.039]
+        },
+        "median_ms": {
+          "traditional": 0.2975,
+          "sqlite": 0.1231,
+          "wsidx": 17.6866
+        }
+      },
+      "one_addition": {
+        "update_s": 1.167,
+        "added": "tests/file_storage/test_wsidx_probe.py",
+        "source_reads": [
+          "tests/file_storage/test_wsidx_probe.py"
+        ]
+      },
+      "coverage_after_addition": {
+        "files": 1315,
+        "extensions": {
+          ".mo": 1261,
+          ".eot": 1,
+          ".tgz": 1,
+          ".egg": 7,
+          ".bz2": 3,
+          ".lzma": 3,
+          ".xz": 3,
+          ".dbf": 9,
+          ".shp": 8,
+          ".shx": 8,
+          ".mmdb": 7,
+          ".tif": 1,
+          "(no suffix)": 1,
+          ".txt": 1,
+          ".pyc-tpl": 1
+        },
+        "phases": {
+          "summary": 1315,
+          "references": 1315
+        }
+      }
+    }
+  ],
+  "tune": {
+    "scope": "build",
+    "workload": "build",
+    "fixture": "synthetic",
+    "counts": {
+      "files": 1024,
+      "edges": 818
+    },
+    "repeats": 3,
+    "baseline_options": {
+      "io_workers": 1,
+      "io_batch_files": 64
+    },
+    "comparison": "byte_equal_except_meta_clock_and_identity",
+    "disk_cache": "after_fixture_copy",
+    "state": "measured",
+    "fastest": {
+      "io_workers": 8,
+      "io_batch_files": 64
+    },
+    "selection_tolerance": 0.05,
+    "calibration_wall_ms": 133348.984,
+    "recommended": {
+      "io_workers": 8,
+      "io_batch_files": 16
+    },
+    "applied_profile": null,
+    "stages": {
+      "workers": {
+        "order": [1, 2, 4, 8, 16, 32, 2, 4, 8, 16, 32, 1, 4, 8, 16, 32, 1, 2],
+        "recommended": {
+          "io_workers": 8,
+          "io_batch_files": 64
+        },
+        "measurements": [
+          {
+            "io_workers": 1,
+            "io_batch_files": 64,
+            "ms": [5168.808, 3141.447, 3113.241],
+            "median_ms": 3141.447,
+            "max_peak_rss_mib": 34.223,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 2,
+            "io_batch_files": 64,
+            "ms": [2430.7, 2413.64, 2561.558],
+            "median_ms": 2430.7,
+            "max_peak_rss_mib": 35.777,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 4,
+            "io_batch_files": 64,
+            "ms": [2092.372, 2046.491, 2098.678],
+            "median_ms": 2092.372,
+            "max_peak_rss_mib": 35.66,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 64,
+            "ms": [1916.275, 2047.939, 1957.654],
+            "median_ms": 1957.654,
+            "max_peak_rss_mib": 35.289,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 16,
+            "io_batch_files": 64,
+            "ms": [1939.468, 1980.26, 1969.032],
+            "median_ms": 1969.032,
+            "max_peak_rss_mib": 35.637,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 32,
+            "io_batch_files": 64,
+            "ms": [2006.698, 1950.598, 1947.35],
+            "median_ms": 1950.598,
+            "max_peak_rss_mib": 35.336,
+            "evidence_equal": true
+          }
+        ]
+      },
+      "batches": {
+        "order": [64, 16, 32, 128, 16, 32, 128, 64, 32, 128, 64, 16],
+        "recommended": {
+          "io_workers": 8,
+          "io_batch_files": 16
+        },
+        "measurements": [
+          {
+            "io_workers": 8,
+            "io_batch_files": 64,
+            "ms": [2140.084, 1988.9, 1901.902],
+            "median_ms": 1988.9,
+            "max_peak_rss_mib": 35.602,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 16,
+            "ms": [2059.315, 1905.994, 1914.288],
+            "median_ms": 1914.288,
+            "max_peak_rss_mib": 35.875,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 32,
+            "ms": [2091.77, 1929.914, 1877.791],
+            "median_ms": 1929.914,
+            "max_peak_rss_mib": 35.645,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 128,
+            "ms": [1875.496, 1860.963, 2039.451],
+            "median_ms": 1875.496,
+            "max_peak_rss_mib": 35.672,
+            "evidence_equal": true
+          }
+        ]
+      },
+      "confirmation": {
+        "order": [
+          {
+            "io_workers": 1,
+            "io_batch_files": 64
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 64
+          },
+          {
+            "io_workers": 32,
+            "io_batch_files": 64
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 16
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 128
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 64
+          },
+          {
+            "io_workers": 32,
+            "io_batch_files": 64
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 16
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 128
+          },
+          {
+            "io_workers": 1,
+            "io_batch_files": 64
+          },
+          {
+            "io_workers": 32,
+            "io_batch_files": 64
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 16
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 128
+          },
+          {
+            "io_workers": 1,
+            "io_batch_files": 64
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 64
+          }
+        ],
+        "recommended": {
+          "io_workers": 8,
+          "io_batch_files": 16
+        },
+        "measurements": [
+          {
+            "io_workers": 1,
+            "io_batch_files": 64,
+            "ms": [3170.997, 3071.982, 3005.996],
+            "median_ms": 3071.982,
+            "max_peak_rss_mib": 34.289,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 64,
+            "ms": [1908.495, 1991.053, 1907.986],
+            "median_ms": 1908.495,
+            "max_peak_rss_mib": 35.41,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 32,
+            "io_batch_files": 64,
+            "ms": [1976.854, 1980.231, 1953.703],
+            "median_ms": 1976.854,
+            "max_peak_rss_mib": 35.73,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 16,
+            "ms": [1951.813, 1863.113, 1926.545],
+            "median_ms": 1926.545,
+            "max_peak_rss_mib": 35.684,
+            "evidence_equal": true
+          },
+          {
+            "io_workers": 8,
+            "io_batch_files": 128,
+            "ms": [1905.062, 1926.505, 1947.546],
+            "median_ms": 1926.505,
+            "max_peak_rss_mib": 35.312,
+            "evidence_equal": true
+          }
+        ]
+      }
+    }
+  }
+}

@@ -12,6 +12,14 @@
 - `wsidx_core/` 是运行模块，随入口一起复制。
 - `addons/pdf/` 含可选的 PDF 文字层读取依赖和 Python 3.10 配套依赖。Office、PDF 和 Python 导入分析可分别通过全局 `--disable-module` 停用。
 
+### 从旧版本升级
+
+替换程序目录后重启已有 MCP 服务，保留工作区的 `.wsidx/`。从 `2026.12.03` 到 `2026.12.13`，Python 导入规则从第 9 版升到第 11 版。看到 `relation_rules` 或 `reconcile-required` 时，旧索引尚能提供部分位置线索，但不宜据此判断新规则下的引用情况。
+
+- 对用 `project enable` 建立的项目，在项目根目录执行 `project update --reconcile`。对普通索引执行 `panel maintain`。拆成子面板的项目分别在受影响面板根目录维护。
+- 若已在使用本版规则，先查 `project status` 或 `panel list`。单独更新 README 或更改客户端提示无需因规则升级而重建。手动模式下仍要上报变更文件。
+- 需要最新原文时重新查简报。过期编号不能当成同一条结果继续使用。
+
 ## 使用
 
 ```powershell
@@ -177,10 +185,10 @@ CLI 的 `impact 文件路径 --brief` 返回同一批影响证据，以及各层
 
 ### 已知测试输入时
 
-例如，在 packaging 25.0 中，假设源码目录登记为 `lib`，测试面板已声明依赖它。要查 `100!0.0` 的默认规范化结果，可在这个工作区的根目录运行：
+下面以 packaging 25.0 为例。源码目录登记为 `lib`，测试面板已声明依赖它。在 PowerShell 中，把 `$entry` 设为 `wsidx.cmd` 的完整路径、`$project` 设为项目根目录，即可查找输入 `100!0.0` 的默认规范化结果。
 
-```text
-wsidx.cmd panel ask check lib:utils.py --task canonicalize_version --case-value="100!0.0" --brief
+```powershell
+& $entry --root $project panel ask check lib:utils.py --task canonicalize_version --case-value="100!0.0" --brief
 ```
 
 MCP 等价调用为 `workspace_workflow(search="tests", path="lib:utils.py", task="canonicalize_version", case_value="100!0.0")`。单根索引的 `check` 也接受相同选项。任务关键词仍限定测试候选。本功能在这些候选的参数表中精确比较字符串输入，保留空格和大小写，允许空字符串，最多 1024 字符。输入以短横线开头时用 `--case-value=-x`。只查字面量位置仍可使用 rg 或 `--literal`。
@@ -189,7 +197,7 @@ MCP 等价调用为 `workspace_workflow(search="tests", path="lib:utils.py", tas
 2. 在 `task_tests[].case_lookup.matches` 看源表行号、原文和 `input`。简单的直接调用与等值断言可附带 `expected` 和 `assertion_line`。例如上述测试的参数行是 80，字符串预期为 `100!0`，实际断言在 87。一个参数可以同时作输入和预期。`render(prefix, raw.strip())` 能核对直接传入的 `prefix`，同时会将转换过的参数标为未解析。解包、重新赋值、复杂断言和动态表也可能返回 `unresolved`。只识别已有语法树里的静态线索，不运行测试代码。
 3. 每块最多检查前 1024 项，每个测试最多给出 4 条匹配。只请求精确输入且已经找到匹配时，简报用 `omitted_nonmatches` 计数略去的已确认非命中。加 `--cases` 同时查看样例。`--cases` 不带参数。表格有省略时，CLI 的 `next_line` 是参数数组，MCP 的 `next_line` 是可再次传给 `workspace_workflow` 的参数对象。它们指向测试文件。跨面板时 `pytest.nodes` 仍以面板为根，`pytest.workspace_nodes` 以工作区为根。
 
-若一个测试只有两条直接等值断言、调用同一简单函数且任务词就是函数名，可分别识别每条断言中直接传入的参数。第一条的预期值也可能是第二条的输入。`assertion_line` 指向使用该参数的断言，`verify` 按首个命中提供复核入口。涉及转换、重绑或无法确定归属时，请查看源码。
+若一个测试只有两条直接等值断言、调用同一简单函数且任务词就是函数名，可分别识别每条断言中直接传入的参数。第一条的预期值也可能是第二条的输入。`assertion_line` 指向使用该参数的断言，`verify` 按首个命中提供复核入口。同一表项在多条断言里使用时，只列首个明确匹配的位置。`truncated=false` 不能证明该值的所有使用处都已列出。涉及转换、重绑或无法确定归属时，请查看源码。
 
 MCP 查看长表时，先把参数表的 `next_line` 送给 `workspace_workflow`。读取原文后，`next_line` 是下一页的起始行号。需要继续时直接提交 `next_request`，它会保留文件路径和原始结束行。原文是实时读取的。
 
@@ -209,8 +217,11 @@ MCP 查看长表时，先把参数表的 `next_line` 送给 `workspace_workflow`
 
 `addons/mcp/` 通过本地标准输入输出接入支持 MCP 的 AI 客户端。安装到独立的 Python 环境，启动时用 `--root` 指向已建索引的工作区或总面板。子面板按各自的 JSONL 或 SQLite 索引应答。
 
+在 wsidx 程序目录运行下面的 PowerShell 示例。请把第一行换成实际安装的解释器路径。Windows 的 `python` 有时指向 Microsoft Store 占位程序。MCP 依赖须能在所选环境中安装，本项目在 Python 3.14.8 上验证了完整接入。
+
 ```powershell
-$wsidxPython = (Get-Command python).Source
+$wsidxPython = 'C:\path\to\Python314\python.exe'
+& $wsidxPython --version
 $mcpAddon = Join-Path (Get-Location) 'addons/mcp'
 $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 & $wsidxPython -m venv $mcpEnv
@@ -256,7 +267,7 @@ $mcpEnv = Join-Path $env:LOCALAPPDATA 'wsidx-mcp'
 
 如果第一跳有其他类型的引用证据，例如 JS 打包清单写出了目标文件名，且现场检查通过，`first_hop.follow_up` 会给出下一次 MCP 调用。原样传入其中的 `tool` 和 `arguments`，可在同一面板和索引代际查谁引用了这个打包文件，再按行核对两段关系。打包清单列出某个模块与启动脚本实际加载该模块是两种不同的证据。
 
-对当前不显示 MCP 进度的 Codex，可以把同一已知路径的纯定位调用和需要的补充调用放进一个并行批次。两个结果分别完成，在原任务中使用。查询复用已发布索引，项目实时更新可单独开启。
+如果客户端不显示 MCP 进度，可以把同一已知路径的纯定位调用和需要的补充调用放进一个并行批次。两个结果分别完成，在原任务中使用。查询复用已发布索引，项目实时更新可单独开启。
 
 需要查看某处原文时，从 `supplement.reference_page` 取 `target` 和 `generation_id`，从该引用或直接影响项取 `item`，调用 `expand_evidence`。可再给 `occurrence` 只读一个位置。间接影响项的 `via` 指出应该进一步核对的中间文件。
 
@@ -268,7 +279,7 @@ MCP 额外查询缓存默认关闭。频繁重复查询时，可在启动参数�
 
 缓存按近期复用次数、读索引时省下的时间、缓存准备开销和实际占用大小分配，复用的是当前 SQLite 代际的引用、影响关系或抽查清单。查询依旧实时比对抽查文件和需核验的目标。发布新代际后，读到该代际的那次查询就会淘汰该 SQLite 库的旧缓存。后台维护的 `project start --cache` 是单独的设置。
 
-每秒检测一次系统可用物理内存。预算取设置上限、总内存的约 0.25% 和当前可用内存的 2% 之间的最小值，再向下取档。可用内存低于 1.5 GiB 时清空额外缓存，连续采到两次同一较高上限后恢复。档位是预算，进程实际使用量可通过 `query_cache_status` 查看。
+每秒检测一次系统可用物理内存。预算取设置上限、总内存的约 0.25% 和当前可用内存的 2% 之间的最小值，再向下取档。可用内存低于 1.5 GiB 时清空额外缓存，连续采到两次同一较高上限后恢复。用 `query_cache_status` 查看档位、缓存估算占用和命中数。这里的预算仅用于额外查询缓存，不能据此推算整个进程的内存上限。
 
 ## 项目级局部更新
 
@@ -346,10 +357,12 @@ AI 可从 `schema` 的 `tuning_workflow` 和 `tune status` 读到参数范围与
 & $entry --root $project panel maintain --io-workers 4 --io-batch-files 32
 ```
 
-先测线程数，再把实测推荐的线程数填到下一轮的 `--base-io-workers`，固定它来比较批次。默认用合成样本，也可用 `--fixture DIR` 指定代表性的样本目录，复制其按忽略规则和面板边界纳入的普通文件。样本副本会添加一个校准文件。四种工作负载对应首次构建（`build`）、无改动检查（`clean`）、改一个同大小文件（`edit`）和新增文件（`add`）。
+先测线程数，再把实测推荐的线程数填到下一轮的 `--base-io-workers`，固定它来比较批次。默认用合成样本，也可用 `--fixture DIR` 指定代表性的样本目录，复制其按忽略规则和面板边界纳入的普通文件。样本副本会添加一个校准文件。五种工作负载分别模拟普通建库（`build`）、项目基线（`reconcile`）、无改动的面板维护（`clean`）、修改一个同大小文件后的维护（`edit`）和新增一个文件后的维护（`add`）。后两种测的是面板维护，不能代替按已知路径执行 `project update` 的实测。
 
 每轮使用同卷的隔离副本，固定内容、分析模块、上限和旧代际，并轮换档位测试顺序。结果给出每次耗时、CPU 时间、峰值内存及与串行参考不同的产物。参与选择的档位须在每次测量通过证据对拍。与最快档相差 5% 以内时优先选用较少的线程和较小的批次。`--max-peak-mib` 可按实测峰值筛选档位。夹具复制结束后开始计时，结果反映复制后的磁盘缓存状态。
 
 加 `--apply` 会保存当轮验证通过的推荐，文件存于当前用户的本地状态目录。`build` 和 `ensure --rebuild` 共用构建档，`panel maintain` 读取维护档。`tune status` 显示档位和用于测量的工作负载。档位按本机、工作区、卷和 Python 运行环境匹配。可以用命令行覆盖档位，或用 `tune reset --scope maintain` 恢复维护默认值。
+
+按路径局部更新会复用已有记录，并发扫描带来的收益可能很小。后台 `project start` 的工作进程使用默认读取参数。校准不会设置处理器频率、占满所有逻辑线程或强制限制进程内存。[推荐档、最快档和校准成本](benchmarks.md#本机调参)可以分别核对。
 
 精简打包时可省略 `wsidx_core/commands/tune.py`。手工传入执行参数的能力由执行模块提供。
